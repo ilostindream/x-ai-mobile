@@ -14,7 +14,7 @@
   const POS_KEY = 'xam_mobile_ai_pos_v1';
   const CTX_KEY = 'xam_mobile_ai_ctx_v1';
   const DL_KEY = 'xam_mobile_ai_dl_v1';
-  const VERSION = '1.1.1';
+  const VERSION = '1.1.2';
   const BRIDGE_FILE = 'src/inject.js';
   const PROXY_FILE = 'proxy/worker.js';
   const DEFAULT_BASE = 'https://api.deepseek.com';
@@ -1458,15 +1458,47 @@
     });
   }
 
+  // 向后台要被动抓到的 video.twimg.com 地址（X 视频是 HLS，真实地址只在网络请求里）
+  function askVideoUrls() {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type: 'xam_m_video_list' }, (r) => {
+          void chrome.runtime.lastError;
+          resolve((r && Array.isArray(r.urls)) ? r.urls : []);
+        });
+      } catch (e) { resolve([]); }
+    });
+  }
+
   async function dlDownload(art, id) {
     const h = dlHandle(art);
     const m = dlCollect(art);
     const items = [];
     m.images.forEach((u, i) => items.push({ u: u, name: dlSanitize(h + '_' + id + '_' + (i + 1) + '.' + dlExtOf(u)) }));
-    if (m.videoUrl) items.push({ u: m.videoUrl, name: dlSanitize(h + '_' + id + '_video.mp4') });
+    let videoUrl = m.videoUrl, isStream = m.isStream, streamUrl = null;
+    if (m.hasVideo && !videoUrl) {
+      // DOM 没直链 → 问后台被动抓包（GIF 是直链 mp4 可直下；普通视频多为 m3u8 流）
+      const captured = await askVideoUrls();
+      for (let i = 0; i < captured.length; i++) {
+        const u = captured[i];
+        if (/\.mp4($|\?)/i.test(u)) { videoUrl = u; break; }
+        if (/\.m3u8($|\?|#)/i.test(u)) { isStream = true; if (!streamUrl) streamUrl = u; }
+      }
+    }
+    if (videoUrl) items.push({ u: videoUrl, name: dlSanitize(h + '_' + id + '_video.mp4') });
     if (!items.length) {
-      if (m.hasVideo) toast('该推文含视频，但为流媒体，当前版本暂不支持下载');
-      else toast('这条推文没有可下载的图片或视频');
+      if (m.hasVideo && streamUrl) {
+        try {
+          await navigator.clipboard.writeText(streamUrl);
+          toast('已复制视频流地址（m3u8）到剪贴板，可粘到下载工具合并');
+        } catch (e) {
+          toast('已找到视频流（m3u8），但当前版本无法合并为单文件');
+        }
+      } else if (m.hasVideo) {
+        toast('该推文含视频，但当前没能取到可下载地址（可重载页面后让视频播放一次再试）');
+      } else {
+        toast('这条推文没有可下载的图片或视频');
+      }
       return;
     }
     toast('开始下载 ' + items.length + ' 个文件…');
@@ -1477,7 +1509,7 @@
     }
     let msg = '下载完成：成功 ' + okN;
     if (failN) msg += ' · 失败 ' + failN;
-    if (m.hasVideo && !m.videoUrl) msg += '（视频为流媒体暂不支持）';
+    if (m.hasVideo && !videoUrl) msg += '（视频为流媒体暂不支持）';
     toast(msg);
   }
 

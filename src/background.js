@@ -163,11 +163,40 @@ async function testConnection(baseIn, key) {
 }
 
 function extensionVersion() {
-  try { return chrome.runtime.getManifest().version; } catch (e) { return '1.1.1'; }
+  try { return chrome.runtime.getManifest().version; } catch (e) { return '1.1.2'; }
+}
+
+/* ---------- 被动抓包：观察 X 已发出的 video.twimg.com 请求，供内容脚本取真实视频地址 ----------
+ * 只观察、不发包；X 视频是 HLS（m3u8），DOM 里只有 blob，真实地址只能从这里拿。
+ * 按 tabId 缓存最近若干条，内容脚本点下载时按需取回（移动端单栏，通常就是当前在看的视频）。 */
+const vidUrlCache = {};   // tabId -> [{url, ts}]
+try {
+  if (chrome.webRequest && chrome.webRequest.onResponseStarted) {
+    chrome.webRequest.onResponseStarted.addListener((details) => {
+      if (details.tabId == null || details.tabId < 0) return;
+      if (!/^https:\/\/[^/]*video\.twimg\.com/i.test(details.url || '')) return;
+      const arr = vidUrlCache[details.tabId] || (vidUrlCache[details.tabId] = []);
+      arr.push({ url: details.url, ts: Date.now() });
+      if (arr.length > 20) arr.shift();
+    }, { urls: ['https://*.twimg.com/*'] }, []);
+    chrome.tabs && chrome.tabs.onRemoved && chrome.tabs.onRemoved.addListener((tid) => { delete vidUrlCache[tid]; });
+  }
+} catch (e) { /* webRequest 不可用则降级为纯 DOM 方案 */ }
+
+function tabVideoUrls(tabId) {
+  const arr = vidUrlCache[tabId] || [];
+  return arr.slice(-12).map((x) => x.url);
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const m = msg || {};
+  if (m.type === 'xam_m_video_list') {
+    // 用 sender.tab.id 自动定位来源页签，内容脚本无需自己传 tabId
+    const tid = (sender && sender.tab && sender.tab.id) || m.tabId;
+    try { sendResponse({ ok: true, urls: tabVideoUrls(tid) }); }
+    catch (e) { sendResponse({ ok: false, urls: [] }); }
+    return true;
+  }
   const job = (async () => {
     if (m.type === 'xam_m_ping') return { ok: true, version: extensionVersion() };
     if (m.type === 'xam_m_ai') return await callLLM(m.payload || {});

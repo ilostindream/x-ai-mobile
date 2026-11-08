@@ -78,7 +78,7 @@ t('manifest 是 root 级 MV3，可直接被移动浏览器导入', () => {
   assert.strictEqual(manifest.background.service_worker, 'src/background.js');
   assert.ok(manifest.host_permissions.indexOf('https://api.deepseek.com/*') >= 0);
   assert.deepStrictEqual(manifest.optional_host_permissions, ['https://*/*']);
-  assert.deepStrictEqual(manifest.permissions, ['storage']);
+  assert.deepStrictEqual(manifest.permissions, ['storage', 'webRequest']);
 });
 
 t('v1.0.1 单条 ISOLATED content_script：不再声明 world:MAIN', () => {
@@ -445,7 +445,7 @@ t('配置导出默认不含 Key，导入严格校验且错误信息不泄露凭�
 t('Edge 上架材料齐备：文案、逐权限说明、隐私政策、远程代码声明', () => {
   assert.ok(store, '缺 STORE.md');
   ['商店文案', '权限逐条说明', '隐私政策正文', '远程代码声明', '提交步骤', '常见拒审点',
-    'optional_host_permissions', 'web_accessible_resources', 'Edge Add-ons', 'x-ai-mobile-v1.1.1.zip']
+    'optional_host_permissions', 'web_accessible_resources', 'Edge Add-ons', 'x-ai-mobile-v1.1.2.zip']
     .forEach((k) => assert.ok(store.indexOf(k) >= 0, 'STORE.md 缺：' + k));
   assert.ok(store.indexOf('不收集、不上传、不共享') >= 0, '缺隐私政策正文');
 });
@@ -463,6 +463,11 @@ t('已验证的注入与填入链路未被改动', () => {
 t('v1.1.1 推文下载按钮：twimg 权限 + DOM 检测 + 内容脚本下载', () => {
   // 站点权限追加 twimg，供 fetch 原图 / 视频
   assert.ok(manifest.host_permissions.indexOf('https://*.twimg.com/*') >= 0, 'manifest 缺 twimg 权限');
+  // v1.1.2 被动抓包：webRequest 权限 + 后台监听 video.twimg.com + 内容脚本取回地址
+  assert.ok(manifest.permissions.indexOf('webRequest') >= 0, 'manifest 缺 webRequest 权限（被动抓包用）');
+  assert.ok(background.indexOf('onResponseStarted') >= 0 && background.indexOf('video\\.twimg\\.com') >= 0, '后台缺 video.twimg.com 被动监听');
+  assert.ok(background.indexOf('xam_m_video_list') >= 0, '后台缺视频地址回传消息处理');
+  assert.ok(content.indexOf('askVideoUrls') >= 0 && content.indexOf("type: 'xam_m_video_list'") >= 0, '内容脚本缺向后台取视频地址');
   // 核心函数齐全（dlMedia 更名为 dlCollect，增强视频直链提取 + 流媒体识别）
   ['scheduleTweetScan', 'dlDecorate', 'dlDownload', 'dlCollect', 'dlHasMedia', 'dlTweetId', 'dlSave', 'dlSanitize']
     .forEach((fn) => assert.ok(content.indexOf('function ' + fn) >= 0, '缺函数：' + fn));
@@ -478,11 +483,14 @@ t('v1.1.1 推文下载按钮：twimg 权限 + DOM 检测 + 内容脚本下载', 
   assert.ok(dec.indexOf('if (!dlHasMedia(art))') >= 0, '缺媒体判断');
   // 图片转原图（name=orig）
   assert.ok(content.indexOf('name=orig') >= 0, '缺图片原图化');
-  // 视频修复：扫描整段 article 找 video.twimg.com 直链，取不到时给诚实提示而非「没有可下载」
+  // 视频修复：扫描整段 article 找 video.twimg.com 直链 + 后台被动抓包，取不到时给诚实提示而非「没有可下载」
   const col = content.slice(content.indexOf('function dlCollect'));
   assert.ok(col.indexOf('video\\.twimg\\.com') >= 0, '缺 video.twimg.com 直链扫描');
   assert.ok(col.indexOf('isStream') >= 0 && col.indexOf('hasVideo') >= 0, '缺流媒体 / 视频存在标记');
-  assert.ok(content.indexOf('该推文含视频，但为流媒体') >= 0, '缺「含视频但流媒体不支持」的诚实提示');
+  // v1.1.2 被动抓包：DOM 没直链时问后台；含视频但只有 m3u8 流 → 复制到剪贴板或诚实说明，不再误报「没有可下载」
+  assert.ok(content.indexOf('askVideoUrls') >= 0 && content.indexOf('xam_m_video_list') >= 0, '缺向后台取视频地址');
+  assert.ok(content.indexOf('已复制视频流地址（m3u8）到剪贴板') >= 0 || content.indexOf('已找到视频流（m3u8）') >= 0, '缺 m3u8 流地址的诚实处理');
+  assert.ok(content.indexOf('该推文含视频，但当前没能取到可下载地址') >= 0, '缺「含视频但取不到地址」的诚实提示');
   assert.ok(content.indexOf('（视频为流媒体暂不支持）') >= 0, '缺完成时的流媒体说明');
 });
 
