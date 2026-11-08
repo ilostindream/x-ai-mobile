@@ -163,7 +163,7 @@ async function testConnection(baseIn, key) {
 }
 
 function extensionVersion() {
-  try { return chrome.runtime.getManifest().version; } catch (e) { return '1.1.2'; }
+  try { return chrome.runtime.getManifest().version; } catch (e) { return '1.1.3'; }
 }
 
 /* ---------- 被动抓包：观察 X 已发出的 video.twimg.com 请求，供内容脚本取真实视频地址 ----------

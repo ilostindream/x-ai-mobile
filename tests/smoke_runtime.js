@@ -61,9 +61,9 @@ const chrome = {
   runtime: {
     lastError: null,
     getURL: (p) => 'chrome-extension://fake/' + p,
-    getManifest: () => ({ version: '1.1.2' }),
+    getManifest: () => ({ version: '1.1.3' }),
     sendMessage: (msg, cb) => {
-      if (cb) cb({ ok: true, version: '1.1.2', text: '这是一条测试草稿', models: ['deepseek-flash'] });
+      if (cb) cb({ ok: true, version: '1.1.3', text: '这是一条测试草稿', models: ['deepseek-flash'] });
     }
   },
   storage: {

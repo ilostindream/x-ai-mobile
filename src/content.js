@@ -14,7 +14,7 @@
   const POS_KEY = 'xam_mobile_ai_pos_v1';
   const CTX_KEY = 'xam_mobile_ai_ctx_v1';
   const DL_KEY = 'xam_mobile_ai_dl_v1';
-  const VERSION = '1.1.2';
+  const VERSION = '1.1.3';
   const BRIDGE_FILE = 'src/inject.js';
   const PROXY_FILE = 'proxy/worker.js';
   const DEFAULT_BASE = 'https://api.deepseek.com';
@@ -1385,6 +1385,19 @@
     return 'jpg';
   }
 
+  // 拒掉 HLS 切片长相的地址：X 新版 HLS 的 fMP4 切片就是 1.mp4 / init.mp4 这种，
+  // 不筛会把几百字节的切片当视频存下来（真机踩过：903B 的「视频」）
+  function dlLooksLikeFileUrl(u) {
+    if (!u) return false;
+    const path = String(u).split('?')[0].split('#')[0];
+    if (/\.(ts|m4s|aac)$/i.test(path)) return false;
+    const base = path.split('/').pop() || '';
+    if (/^init\.mp4$/i.test(base)) return false;
+    if (/^\d+\.mp4$/i.test(base)) return false;   // fMP4 切片：1.mp4 / 2.mp4
+    if (/seg/i.test(base)) return false;          // _seg-1.ts / seg_0 等
+    return true;
+  }
+
   function dlTweetId(art) {
     const links = art.querySelectorAll('a[href*="/status/"]');
     for (let i = 0; i < links.length; i++) {
@@ -1410,7 +1423,7 @@
         : raw + (raw.indexOf('?') >= 0 ? '&' : '?') + 'name=orig';
       images.push(u);
     });
-    let videoUrl = null, isStream = false, hasVideo = false;
+    let videoUrl = null, isStream = false, hasVideo = false, streamUrl = null;
     const v = art.querySelector('video');
     if (v) {
       hasVideo = true;
@@ -1426,11 +1439,11 @@
       for (let i = 0; i < cands.length; i++) {
         const c = cands[i];
         if (!c || /blob:/i.test(c)) continue;
-        if (/\.m3u8($|\?|#)/i.test(c)) { isStream = true; continue; }
-        if (/\.mp4($|\?)/i.test(c) || /video\.twimg\.com/i.test(c)) { videoUrl = c; break; }
+        if (/\.m3u8($|\?|#)/i.test(c)) { isStream = true; if (!streamUrl) streamUrl = c; continue; }
+        if (/\.mp4($|\?)/i.test(c) && dlLooksLikeFileUrl(c)) { videoUrl = c; break; }
       }
     }
-    return { images: images, videoUrl: videoUrl, isStream: isStream, hasVideo: hasVideo };
+    return { images: images, videoUrl: videoUrl, isStream: isStream, hasVideo: hasVideo, streamUrl: streamUrl };
   }
 
   function dlHasMedia(art) {
@@ -1445,8 +1458,10 @@
     });
   }
 
-  function dlSave(url, filename) {
+  function dlSave(url, filename, minSize) {
     return dlFetchBlob(url).then((blob) => {
+      // 体积校验：fMP4 切片 / m3u8 播放列表 / CDN 错误页都只有几百字节，不能当媒体落盘
+      if (minSize && blob.size < minSize) throw new Error('内容过小（' + blob.size + ' 字节），疑似切片或播放列表');
       const u = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = u;
@@ -1475,18 +1490,17 @@
     const m = dlCollect(art);
     const items = [];
     m.images.forEach((u, i) => items.push({ u: u, name: dlSanitize(h + '_' + id + '_' + (i + 1) + '.' + dlExtOf(u)) }));
-    let videoUrl = m.videoUrl, isStream = m.isStream, streamUrl = null;
+    let videoUrl = m.videoUrl, streamUrl = m.streamUrl || null;
     if (m.hasVideo && !videoUrl) {
-      // DOM 没直链 → 问后台被动抓包（GIF 是直链 mp4 可直下；普通视频多为 m3u8 流）
+      // DOM 没直链 → 问后台被动抓包（GIF 是直链 mp4 可直下；普通视频多为 m3u8 流 + fMP4 切片）
       const captured = await askVideoUrls();
       for (let i = 0; i < captured.length; i++) {
         const u = captured[i];
-        if (/\.mp4($|\?)/i.test(u)) { videoUrl = u; break; }
-        if (/\.m3u8($|\?|#)/i.test(u)) { isStream = true; if (!streamUrl) streamUrl = u; }
+        if (/\.mp4($|\?)/i.test(u) && dlLooksLikeFileUrl(u)) { videoUrl = u; break; }
+        if (/\.m3u8($|\?|#)/i.test(u)) { if (!streamUrl) streamUrl = u; }
       }
     }
-    if (videoUrl) items.push({ u: videoUrl, name: dlSanitize(h + '_' + id + '_video.mp4') });
-    if (!items.length) {
+    if (!items.length && !videoUrl) {
       if (m.hasVideo && streamUrl) {
         try {
           await navigator.clipboard.writeText(streamUrl);
@@ -1501,15 +1515,38 @@
       }
       return;
     }
-    toast('开始下载 ' + items.length + ' 个文件…');
-    let okN = 0, failN = 0;
+    toast('开始下载 ' + (items.length + (videoUrl ? 1 : 0)) + ' 个文件…');
+    let okN = 0, failN = 0, videoOk = false;
     for (let i = 0; i < items.length; i++) {
       try { await dlSave(items[i].u, items[i].name); okN++; }
       catch (e) { failN++; }
     }
+    if (videoUrl) {
+      // 视频单独下并验体积（≥50KB）：取到切片/失效地址时不落盘，退回复制 m3u8
+      try {
+        await dlSave(videoUrl, dlSanitize(h + '_' + id + '_video.mp4'), 50 * 1024);
+        videoOk = true;
+      } catch (e) {
+        failN++;
+        if (!streamUrl) {
+          const c2 = await askVideoUrls();
+          for (let i = 0; i < c2.length; i++) { if (/\.m3u8($|\?|#)/i.test(c2[i])) { streamUrl = c2[i]; break; } }
+        }
+      }
+    }
+    if (videoOk) okN++;
     let msg = '下载完成：成功 ' + okN;
     if (failN) msg += ' · 失败 ' + failN;
-    if (m.hasVideo && !videoUrl) msg += '（视频为流媒体暂不支持）';
+    if (videoUrl && !videoOk) {
+      if (streamUrl) {
+        try {
+          await navigator.clipboard.writeText(streamUrl);
+          msg += '（视频是流媒体，已复制 m3u8 地址到剪贴板）';
+        } catch (e) { msg += '（视频为流媒体暂不支持）'; }
+      } else {
+        msg += '（视频为流媒体暂不支持）';
+      }
+    }
     toast(msg);
   }
 

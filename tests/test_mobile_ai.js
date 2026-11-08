@@ -445,7 +445,7 @@ t('配置导出默认不含 Key，导入严格校验且错误信息不泄露凭�
 t('Edge 上架材料齐备：文案、逐权限说明、隐私政策、远程代码声明', () => {
   assert.ok(store, '缺 STORE.md');
   ['商店文案', '权限逐条说明', '隐私政策正文', '远程代码声明', '提交步骤', '常见拒审点',
-    'optional_host_permissions', 'web_accessible_resources', 'Edge Add-ons', 'x-ai-mobile-v1.1.2.zip']
+    'optional_host_permissions', 'web_accessible_resources', 'Edge Add-ons', 'x-ai-mobile-v1.1.3.zip']
     .forEach((k) => assert.ok(store.indexOf(k) >= 0, 'STORE.md 缺：' + k));
   assert.ok(store.indexOf('不收集、不上传、不共享') >= 0, '缺隐私政策正文');
 });
@@ -492,6 +492,13 @@ t('v1.1.1 推文下载按钮：twimg 权限 + DOM 检测 + 内容脚本下载', 
   assert.ok(content.indexOf('已复制视频流地址（m3u8）到剪贴板') >= 0 || content.indexOf('已找到视频流（m3u8）') >= 0, '缺 m3u8 流地址的诚实处理');
   assert.ok(content.indexOf('该推文含视频，但当前没能取到可下载地址') >= 0, '缺「含视频但取不到地址」的诚实提示');
   assert.ok(content.indexOf('（视频为流媒体暂不支持）') >= 0, '缺完成时的流媒体说明');
+  // v1.1.3 真机修复：fMP4 切片（1.mp4 / init.mp4 / _seg）不能当视频落盘——地址筛 + 体积校验双保险
+  ['dlLooksLikeFileUrl'].forEach((fn) => assert.ok(content.indexOf('function ' + fn) >= 0, '缺函数：' + fn));
+  const look = content.slice(content.indexOf('function dlLooksLikeFileUrl'));
+  assert.ok(look.indexOf('init\\.mp4') >= 0 && look.indexOf('\\d+\\.mp4') >= 0 && look.indexOf('m4s') >= 0, '切片地址筛选不完整');
+  assert.ok(content.indexOf('疑似切片或播放列表') >= 0, 'dlSave 缺体积校验提示');
+  assert.ok(content.indexOf('50 * 1024') >= 0, '视频下载缺 ≥50KB 体积校验');
+  assert.ok(content.indexOf('视频是流媒体，已复制 m3u8 地址到剪贴板') >= 0, '视频校验失败后缺 m3u8 剪贴板兜底');
 });
 
 /* ---------------- 8. 自查补丁 ---------------- */
