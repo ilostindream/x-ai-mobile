@@ -13,7 +13,7 @@
       const cand = [];
       let n = el;
       for (let i = 0; i < 8 && n; i++) { cand.push(n); n = n.parentElement; }
-      const roots = document.querySelectorAll('[contenteditable="true"]');
+      const roots = document.querySelectorAll('[contenteditable],textarea,[role="textbox"]');
       for (let i = 0; i < roots.length; i++) {
         if (roots[i] === el || roots[i].contains(el)) cand.push(roots[i]);
       }

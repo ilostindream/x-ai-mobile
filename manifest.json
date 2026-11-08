@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "X助手 · 手机 AI 评论",
   "short_name": "AI 评论",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "在手机浏览器里为 X 回复一键生成评论草稿。数据只存本机，接口可指向自建代理。",
   "permissions": ["storage"],
   "host_permissions": [

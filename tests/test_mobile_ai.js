@@ -68,7 +68,7 @@ console.log('\n[1] 扩展结构');
 
 t('manifest 是 root 级 MV3，可直接被移动浏览器导入', () => {
   assert.strictEqual(manifest.manifest_version, 3);
-  assert.strictEqual(manifest.version, '1.0.1');
+  assert.strictEqual(manifest.version, '1.0.2');
   assert.ok(!manifest.options_page, '不应依赖设置页入口');
   assert.ok(!manifest.action, '不应依赖工具栏弹窗');
   assert.strictEqual(manifest.background.service_worker, 'src/background.js');
@@ -198,11 +198,15 @@ t('前端错误提示同样不把 500 误报成 Key 问题', () => {
 /* ---------------- 4. 写入铁律与降级 ---------------- */
 console.log('\n[4] 写入与降级');
 
-t('只派发一次 paste，绝不直接改受控编辑器 DOM', () => {
+t('paste 仍是唯一首选通道，降级策略只在校验失败后启用', () => {
   const hits = content.match(/dispatchEvent\(new ClipboardEvent\('paste'/g) || [];
   assert.strictEqual(hits.length, 1, 'paste 派发必须且只能有一次');
-  assert.ok(!/execCommand\(['"(]?insertText|execCommand\(['"(]?delete/.test(content), '禁止直接改编辑器 DOM');
-  assert.ok(content.indexOf('execCommand(\'copy\')') >= 0, '复制降级仍应保留');
+  assert.ok(content.indexOf('function pasteStrategy') < content.indexOf('function insertTextStrategy'), 'paste 必须排第一');
+  assert.ok(content.indexOf('function insertTextStrategy') < content.indexOf('function valueStrategy'), '降级顺序固定');
+  assert.ok(!/execCommand\(['"(]?delete/.test(content), '禁止删除类命令');
+  assert.ok(content.indexOf('延迟复检') >= 0, '缺 Lexical 回滚复检');
+  assert.ok(content.indexOf('只接受了一部分，已停手避免叠加') >= 0, '缺防叠加保护');
+  assert.ok(content.indexOf("execCommand('copy')") >= 0, '复制降级仍应保留');
   assert.ok(content.indexOf('data-xam-m-clear') >= 0, '换一条必须走清空桥');
   assert.ok(/navigator\.clipboard\.writeText/.test(content), '缺一键复制');
 });
@@ -271,4 +275,40 @@ t('自检文本逐项标出成功与异常，便于截图反馈', () => {
   assert.ok(s.indexOf('⚠️ 回复框') >= 0);
   assert.ok(s.indexOf('⚠️ MAIN 清空桥') >= 0 && s.indexOf('被页面 CSP 拦截') >= 0);
   assert.ok(s.indexOf('✅ 本地存储') >= 0 && s.indexOf('⚠️ 后台通信') >= 0);
+});
+
+/* ---------------- 6. v1.0.2 移动版编辑器识别与填入 ---------------- */
+console.log('\n[6] 移动版编辑器识别与填入');
+
+t('编辑器识别放宽到 plaintext-only / textarea / textbox', () => {
+  assert.ok(content.indexOf("'[contenteditable]'") >= 0, '不能只查 =true');
+  assert.ok(content.indexOf('[contenteditable="true"]') < 0, '旧的窄选择器必须移除');
+  assert.ok(content.indexOf('n.isContentEditable') >= 0, '仍以 isContentEditable 为判定');
+  assert.ok(content.indexOf("'textarea'") >= 0 && content.indexOf('[role="textbox"]') >= 0);
+  assert.ok(content.indexOf('tweetTextarea') >= 0, '要覆盖 X 的 testid');
+});
+
+t('textarea 与 contenteditable 统一用 editorText 读取', () => {
+  assert.ok(content.indexOf('function editorText') >= 0);
+  assert.ok(content.indexOf('n.value') >= 0 && content.indexOf('n.textContent') >= 0);
+  assert.ok(!/norm\(ed\.textContent\)/.test(content), '不得再直接读 textContent 判空');
+  assert.ok(!/norm\(live\.textContent\)/.test(content), '填入校验必须走 editorText');
+});
+
+t('找不到编辑器时先点占位激活，再延迟重试', () => {
+  assert.ok(content.indexOf('activateComposer') >= 0);
+  assert.ok(content.indexOf('[data-placeholder*="回复"]') >= 0);
+  assert.ok(content.indexOf('找不到回复框：请先点一下') >= 0, '失败提示要给出可操作指引');
+  assert.ok(content.indexOf('doInsert(late, text, cb)') >= 0);
+});
+
+t('自检面板输出候选 DOM 清单，便于截图定位', () => {
+  assert.ok(content.indexOf('function editorDump') >= 0);
+  assert.ok(content.indexOf('候选 DOM') >= 0 && content.indexOf('editorDump()') >= 0);
+  assert.ok(content.indexOf('editorCandidates().length') >= 0);
+});
+
+t('三处版本号一致（manifest / 自检 / 后台兜底）', () => {
+  assert.ok(content.indexOf("const VERSION = '1.0.2'") >= 0);
+  assert.ok(background.indexOf("return '1.0.2'") >= 0);
 });

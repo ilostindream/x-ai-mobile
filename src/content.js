@@ -9,7 +9,7 @@
  */
 (function () {
   const CFG_KEY = 'xam_mobile_ai_cfg_v1';
-  const VERSION = '1.0.1';
+  const VERSION = '1.0.2';
   const BRIDGE_FILE = 'src/inject.js';
   const DEFAULT_BASE = 'https://api.deepseek.com';
   const DEFAULT_MODEL = 'deepseek-flash';
@@ -135,7 +135,7 @@
       ['内容脚本已注入', d.injected, '能看到这个面板就说明脚本跑起来了'],
       ['当前地址', true, d.href || '（读取失败）'],
       ['域名匹配', d.hostMatch, d.hostMatch ? '在扩展匹配范围内' : '不在匹配范围，检查是否开了代理域名'],
-      ['回复框', d.editor, d.editorCount ? ('检测到 ' + d.editorCount + ' 个可编辑区') : '未检测到 contenteditable'],
+      ['回复框', d.editor, d.editorCount ? ('检测到 ' + d.editorCount + ' 个编辑器候选') : '未检测到编辑器候选（点开回复框后再重测）'],
       ['MAIN 清空桥', d.bridgeOk, d.bridgeText || '未知'],
       ['本地存储', d.storageOk, d.storageText || 'chrome.storage.local'],
       ['后台通信', d.pingOk, d.pingText || '未检测']
@@ -235,18 +235,104 @@
     } catch (e) { return false; }
   }
 
-  // 编辑器唯一可靠判定是 isContentEditable；优先带「回复」字样的框，避免误填到常驻发帖框
+  const EDITOR_SEL = [
+    '[contenteditable]', 'textarea', 'input[type="text"]', '[role="textbox"]',
+    '[data-testid*="tweetTextarea"]', '[data-testid*="composer"]'
+  ].join(',');
+
+  // textarea 的值在 .value，contenteditable 在 .textContent，统一取，避免误判「空框」
+  function editorText(n) {
+    if (!n) return '';
+    try {
+      const tag = (n.tagName || '').toUpperCase();
+      if (tag === 'TEXTAREA' || tag === 'INPUT') return String(n.value || '');
+      return String(n.textContent || '');
+    } catch (e) { return ''; }
+  }
+
+  function isEditorLike(n) {
+    try {
+      if (!n || !n.isConnected) return false;
+      if (n.closest('.xam-m-panel') || n.closest('.xam-m-mask') || n.id === 'xam-m-fab') return false;
+      const tag = (n.tagName || '').toUpperCase();
+      if (tag === 'TEXTAREA' || tag === 'INPUT') return true;
+      // v1.0.2：移动版 X 可能用 contenteditable="plaintext-only" 或空值，
+      // 原来只认属性值恰为 true 的元素，会全部漏掉 → 表现为「找不到回复框」
+      if (n.isContentEditable) return true;
+      if (n.getAttribute('role') === 'textbox') return true;
+      const tid = n.getAttribute('data-testid') || '';
+      return /tweetTextarea|composer/i.test(tid);
+    } catch (e) { return false; }
+  }
+
+  function editorCandidates() {
+    let list = [];
+    try { list = Array.prototype.slice.call(document.querySelectorAll(EDITOR_SEL)); } catch (e) { return []; }
+    const vis = list.filter((n) => isEditorLike(n) && visible(n));
+    // 移动版有时把编辑区做成 0 尺寸容器，放宽一次，别把「有框」报成「没框」
+    return vis.length ? vis : list.filter(isEditorLike);
+  }
+
   function findEditor() {
-    const list = document.querySelectorAll('[contenteditable="true"]');
+    const list = editorCandidates();
     let best = null;
     for (let i = 0; i < list.length; i++) {
       const n = list[i];
-      if (!n.isContentEditable || n.closest('.xam-m-panel') || !visible(n)) continue;
-      const label = (n.getAttribute('aria-label') || '') + ' ' + (n.getAttribute('data-placeholder') || '');
+      const label = [n.getAttribute('aria-label'), n.getAttribute('data-placeholder'),
+        n.getAttribute('placeholder'), n.getAttribute('data-testid')].join(' ');
       if (/reply|回复/i.test(label)) return n;
-      best = n;
+      if (!best) best = n;
     }
     return best;
+  }
+
+  function editorDump() {
+    let list = [];
+    try { list = Array.prototype.slice.call(document.querySelectorAll(EDITOR_SEL)); } catch (e) { /* ignore */ }
+    if (!list.length) return '页面里没有任何 contenteditable / textarea / textbox 候选（编辑器可能在 iframe）';
+    return list.slice(0, 10).map((n, i) => {
+      let r = null;
+      try { r = n.getBoundingClientRect(); } catch (e) { /* ignore */ }
+      return (i + 1) + '. <' + (n.tagName || '?').toLowerCase() + '> ce=' +
+        (n.getAttribute('contenteditable') || '-') + ' role=' + (n.getAttribute('role') || '-') +
+        ' tid=' + (n.getAttribute('data-testid') || '-') + ' ph=' +
+        String(n.getAttribute('data-placeholder') || n.getAttribute('placeholder') || '-').slice(0, 16) +
+        ' isCE=' + (n.isContentEditable ? 'Y' : 'N') + ' vis=' + (visible(n) ? 'Y' : 'N') +
+        ' size=' + (r ? Math.round(r.width) + 'x' + Math.round(r.height) : '?');
+    }).join('\n');
+  }
+
+  // 移动版 X 的「发布你的回复」常是占位节点，点一下才创建真正的编辑器
+  function activateComposer() {
+    const sels = [
+      '[data-testid*="tweetTextarea"]',
+      '[data-placeholder*="回复"]', '[data-placeholder*="Reply"]',
+      '[aria-label*="回复"]', '[aria-label*="Reply"]'
+    ];
+    const seen = new Set();
+    for (let i = 0; i < sels.length; i++) {
+      let list = [];
+      try { list = Array.prototype.slice.call(document.querySelectorAll(sels[i])); } catch (e) { continue; }
+      for (let j = 0; j < list.length; j++) {
+        const n = list[j];
+        if (!n || seen.has(n) || n.closest('.xam-m-panel') || !visible(n)) continue;
+        if ((n.tagName || '').toUpperCase() === 'BUTTON' || n.getAttribute('role') === 'button') continue;
+        const ph = String(n.getAttribute('data-placeholder') || n.getAttribute('aria-label') || '');
+        if (!isEditorLike(n) && !/回复|Reply/i.test(ph)) continue;
+        seen.add(n);
+        try {
+          ['pointerdown', 'mousedown', 'mouseup', 'click'].forEach((t) => {
+            try {
+              const E = t === 'pointerdown' ? PointerEvent : MouseEvent;
+              n.dispatchEvent(new E(t, { bubbles: true, cancelable: true, view: window }));
+            } catch (e) { n.dispatchEvent(new Event(t, { bubbles: true })); }
+          });
+          if (typeof n.focus === 'function') n.focus();
+          return true;
+        } catch (e) { /* 换下一个候选 */ }
+      }
+    }
+    return false;
   }
 
   function tweetContext() {
@@ -386,7 +472,7 @@
       href: location.href,
       hostMatch: matchHost(location.hostname, MATCH_PATTERNS),
       editor: !!findEditor(),
-      editorCount: document.querySelectorAll('[contenteditable]').length,
+      editorCount: editorCandidates().length,
       bridgeOk: bridgeOk,
       bridgeText: bridgeText,
       storageOk: storageOk,
@@ -396,6 +482,10 @@
     };
     const render = () => { box.textContent = diagText(d); };
     render();
+    p.appendChild(el('div', 'xam-m-sec', '候选 DOM（截图发我可精确定位）'));
+    const dump = el('div', 'xam-m-card xam-m-diag');
+    dump.textContent = editorDump();
+    p.appendChild(dump);
     const note = el('div', 'xam-m-note');
     note.textContent = '看不到右下角 AI 球时依次检查：\n' +
       '① 本页是不是无痕标签（无痕通常默认禁用扩展）；\n' +
@@ -421,12 +511,12 @@
     const p = openPanel('使用说明');
     const n = el('div', 'xam-m-note');
     n.textContent = '1. 右下角 AI 球常驻：蓝色＝已检测到回复框，灰色＝暂未检测到（仍可点开设置）。\n' +
-      '2. 先点开一条推文的「回复」，再点球 → ⚙ 设置，填接口地址 / Key / 模型并测试连接。\n' +
-      '3. 选风格生成 → 草稿自动填入回复框，审核后自己点发送。\n' +
-      '4. 浏览器不接受自动填入时，草稿会显示在卡片里，点「复制草稿」后长按回复框粘贴。\n' +
+      '2. 先点开推文的「回复」，并点一下「发布你的回复」让光标出现，再点球 → ⚙ 设置填 Key。\n' +
+      '3. 选风格生成 → 自动填入会依次尝试粘贴 / 插入文本 / 原生赋值，成功后请确认文字仍在再点发送。\n' +
+      '4. 全部方式都失败时，草稿会显示在卡片里，点「复制草稿」后长按回复框粘贴。\n' +
       '5. 建议开「桌面站点」，DOM 更接近电脑版，自动填入成功率更高。\n' +
       '6. 接口地址可填自建代理，Key 就不必留在手机上；本扩展不上传任何数据。\n' +
-      '7. 球没出现 / 功能没反应：点「🔍 自检」看是哪一环断了。';
+      '7. 球没出现 / 填不进去：点「🔍 自检」，把七项结果和「候选 DOM」一起截图发我。';
     p.appendChild(n);
     const row = el('div', 'xam-m-row');
     row.appendChild(mkBtn('🔍 自检', 'xam-m-ghost', showDiag));
@@ -542,35 +632,69 @@
     }
   }
 
-  // 唯一的写入通道：派发一次 paste，交给 X 的编辑器自己接管。
-  // 绝不 execCommand 改 DOM（受控编辑器会 state 与 DOM 脱节），也绝不重试插入第二次。
+  // v1.0.2 写入通道：合成 paste 仍是首选且只派发一次（交给 X 的受控编辑器自己接管）。
+  // 只有明确校验没写进去时，才依次降级 insertText / 原生 value 赋值；
+  // 每一步都校验 DOM，成功后延迟复检，发现只写进一半就停手，绝不在旧内容上叠加。
   function pasteOnce(ed, text, cb) {
-    try {
-      ed.focus();
-      const dt = new DataTransfer();
-      dt.setData('text/plain', text);
-      ed.dispatchEvent(new ClipboardEvent('paste', {
-        clipboardData: dt, bubbles: true, cancelable: true
-      }));
-    } catch (e) {
-      cb(false, '浏览器不支持自动填入');
-      return;
-    }
     const expected = norm(text);
     const head = expected.slice(0, 12);
-    const t0 = Date.now();
-    const poll = () => {
-      const live = document.contains(ed) ? ed : findEditor();
-      if (!live) { cb(false, '回复框已关闭'); return; }
-      const cur = norm(live.textContent);
-      if (cur === expected || (head.length >= 6 && cur.indexOf(head) === 0 && cur.length <= expected.length + 8)) {
-        cb(true);
-        return;
+    const strategies = [
+      function pasteStrategy(live) {
+        live.focus();
+        const dt = new DataTransfer();
+        dt.setData('text/plain', text);
+        live.dispatchEvent(new ClipboardEvent('paste', {
+          clipboardData: dt, bubbles: true, cancelable: true
+        }));
+      },
+      function insertTextStrategy(live) {
+        live.focus();
+        if (!document.execCommand('insertText', false, text)) throw new Error('insertText 未生效');
+      },
+      function valueStrategy(live) {
+        const tag = (live.tagName || '').toUpperCase();
+        if (tag !== 'TEXTAREA' && tag !== 'INPUT') throw new Error('非原生输入框');
+        const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(live), 'value');
+        if (desc && desc.set) desc.set.call(live, text); else live.value = text;
+        live.dispatchEvent(new Event('input', { bubbles: true }));
       }
-      if (Date.now() - t0 >= 900) { cb(false, '编辑器未接受粘贴'); return; }
-      setTimeout(poll, 120);
+    ];
+    let idx = 0;
+    const liveOf = () => (document.contains(ed) ? ed : findEditor());
+    const matched = (n) => {
+      const cur = norm(editorText(n));
+      return cur === expected ||
+        (head.length >= 6 && cur.indexOf(head) === 0 && cur.length <= expected.length + 8);
     };
-    setTimeout(poll, 100);
+    const tryNext = () => {
+      const live = liveOf();
+      if (!live) { cb(false, '回复框已关闭'); return; }
+      if (idx >= strategies.length) { cb(false, '编辑器未接受自动填入'); return; }
+      const fn = strategies[idx++];
+      try { fn(live); } catch (e) { tryNext(); return; }
+      const t0 = Date.now();
+      const poll = () => {
+        const now = liveOf();
+        if (!now) { cb(false, '回复框已关闭'); return; }
+        if (matched(now)) {
+          // Lexical 受控编辑器可能在下一次 reconcile 把 DOM 改回去，延迟再确认一次
+          setTimeout(() => {
+            const n2 = liveOf();
+            if (n2 && matched(n2)) cb(true); else tryNext();
+          }, 350);
+          return;
+        }
+        if (Date.now() - t0 >= 420) {
+          const cur = norm(editorText(now));
+          if (cur && cur !== expected) { cb(false, '编辑器只接受了一部分，已停手避免叠加'); return; }
+          tryNext();
+          return;
+        }
+        setTimeout(poll, 100);
+      };
+      setTimeout(poll, 80);
+    };
+    tryNext();
   }
 
   // 换一条：先由 MAIN world 调 Lexical 自己的 API 清空，只有 DOM 真的空了才允许粘贴
@@ -579,7 +703,7 @@
     let timer = null;
     const reqId = 'c' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
     const liveEd = () => (document.contains(ed) ? ed : findEditor());
-    const emptyNow = () => { const n = liveEd(); return !!n && !norm(n.textContent); };
+    const emptyNow = () => { const n = liveEd(); return !!n && !norm(editorText(n)); };
     const finish = (ok) => {
       if (settled) return;
       settled = true;
@@ -608,16 +732,34 @@
     timer = setTimeout(() => finish(emptyNow()), 800);
   }
 
-  function insertDraft(text, cb) {
-    const ed = findEditor();
-    if (!ed) { cb(false, '找不到回复框'); return; }
-    if (!norm(ed.textContent)) { pasteOnce(ed, text, cb); return; }
+  function doInsert(ed, text, cb) {
+    if (!norm(editorText(ed))) { pasteOnce(ed, text, cb); return; }
     clearViaPage(ed, (ok) => {
-      if (!ok) { cb(false, '回复框已有内容，未覆盖'); return; }
+      if (!ok) { cb(false, '回复框已有内容，未覆盖（可先手动清空再重试）'); return; }
       const live = document.contains(ed) ? ed : findEditor();
       if (!live) { cb(false, '回复框已关闭'); return; }
       pasteOnce(live, text, cb);
     });
+  }
+
+  function insertDraft(text, cb) {
+    let ed = findEditor();
+    if (!ed) {
+      // 点一下「发布你的回复」占位，等 X 把编辑器创建出来再试
+      if (activateComposer()) ed = findEditor();
+      if (!ed) {
+        setTimeout(() => {
+          const late = findEditor();
+          if (!late) {
+            cb(false, '找不到回复框：请先点一下「发布你的回复」让光标出现，再点「重试填入」');
+            return;
+          }
+          doInsert(late, text, cb);
+        }, 420);
+        return;
+      }
+    }
+    doInsert(ed, text, cb);
   }
 
   function generate(st, avoid) {
@@ -645,7 +787,7 @@
       if (recent.length > 8) recent.shift();
       insertDraft(text, (ok, why) => {
         if (ok) {
-          showDraft(text, '已填入回复框，请审核后自己点发送', true);
+          showDraft(text, '已填入回复框，请确认文字仍在（受控编辑器偶尔会回滚）后自己点发送', true);
           toast('草稿已填入回复框');
         } else {
           showDraft(text, '自动填入未完成：' + (why || '浏览器未接受') + '。点「复制草稿」后长按回复框粘贴。', false);
