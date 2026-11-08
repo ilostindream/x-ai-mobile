@@ -463,8 +463,8 @@ t('已验证的注入与填入链路未被改动', () => {
 t('v1.1.1 推文下载按钮：twimg 权限 + DOM 检测 + 内容脚本下载', () => {
   // 站点权限追加 twimg，供 fetch 原图 / 视频
   assert.ok(manifest.host_permissions.indexOf('https://*.twimg.com/*') >= 0, 'manifest 缺 twimg 权限');
-  // 核心函数齐全
-  ['scheduleTweetScan', 'dlDecorate', 'dlDownload', 'dlMedia', 'dlHasMedia', 'dlTweetId', 'dlSave', 'dlSanitize']
+  // 核心函数齐全（dlMedia 更名为 dlCollect，增强视频直链提取 + 流媒体识别）
+  ['scheduleTweetScan', 'dlDecorate', 'dlDownload', 'dlCollect', 'dlHasMedia', 'dlTweetId', 'dlSave', 'dlSanitize']
     .forEach((fn) => assert.ok(content.indexOf('function ' + fn) >= 0, '缺函数：' + fn));
   // 不依赖 chrome.downloads（安卓 WebView 系不一定暴露）；twimg 已入 host_permissions
   assert.ok(content.indexOf('不依赖 chrome.downloads') >= 0, '缺不使用 chrome.downloads 的说明');
@@ -478,6 +478,12 @@ t('v1.1.1 推文下载按钮：twimg 权限 + DOM 检测 + 内容脚本下载', 
   assert.ok(dec.indexOf('if (!dlHasMedia(art))') >= 0, '缺媒体判断');
   // 图片转原图（name=orig）
   assert.ok(content.indexOf('name=orig') >= 0, '缺图片原图化');
+  // 视频修复：扫描整段 article 找 video.twimg.com 直链，取不到时给诚实提示而非「没有可下载」
+  const col = content.slice(content.indexOf('function dlCollect'));
+  assert.ok(col.indexOf('video\\.twimg\\.com') >= 0, '缺 video.twimg.com 直链扫描');
+  assert.ok(col.indexOf('isStream') >= 0 && col.indexOf('hasVideo') >= 0, '缺流媒体 / 视频存在标记');
+  assert.ok(content.indexOf('该推文含视频，但为流媒体') >= 0, '缺「含视频但流媒体不支持」的诚实提示');
+  assert.ok(content.indexOf('（视频为流媒体暂不支持）') >= 0, '缺完成时的流媒体说明');
 });
 
 /* ---------------- 8. 自查补丁 ---------------- */

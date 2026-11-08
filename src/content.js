@@ -1400,8 +1400,8 @@
     return h || 'unknown';
   }
 
-  // DOM 媒体：图片转原图（name=orig）；视频优先取 video 元素的直接 mp4 源（流媒体 m3u8 暂不支持）
-  function dlMedia(art) {
+  // DOM 媒体：图片转原图（name=orig）；视频尽量从 DOM 取出直链，找不到直链的流媒体（m3u8）标记 isStream
+  function dlCollect(art) {
     const images = [];
     art.querySelectorAll('img[src*="pbs.twimg.com/media"]').forEach((img) => {
       const raw = img.getAttribute('src') || '';
@@ -1410,14 +1410,27 @@
         : raw + (raw.indexOf('?') >= 0 ? '&' : '?') + 'name=orig';
       images.push(u);
     });
-    let video = null;
+    let videoUrl = null, isStream = false, hasVideo = false;
     const v = art.querySelector('video');
     if (v) {
-      const src = v.currentSrc || v.getAttribute('src') ||
-        (v.querySelector('source') && (v.querySelector('source').getAttribute('src') || '')) || '';
-      if (/\.mp4($|\?)/i.test(src) || /video\.twimg\.com/.test(src)) video = src;
+      hasVideo = true;
+      const cands = [];
+      if (v.currentSrc) cands.push(v.currentSrc);
+      if (v.getAttribute('src')) cands.push(v.getAttribute('src'));
+      v.querySelectorAll('source').forEach((s) => { const s2 = s.getAttribute('src'); if (s2) cands.push(s2); });
+      // 兜底：扫描整段 article 的属性 / 内联 JSON，找 video.twimg.com 的直链（X 时间线视频多为 MSE/blob，直链常在内联数据里）
+      const html = art.innerHTML || '';
+      const re = /https:\/\/[^\s"'`<>()]*video\.twimg\.com[^\s"'`<>()]*/g;
+      let mm;
+      while ((mm = re.exec(html))) cands.push(mm[0]);
+      for (let i = 0; i < cands.length; i++) {
+        const c = cands[i];
+        if (!c || /blob:/i.test(c)) continue;
+        if (/\.m3u8($|\?|#)/i.test(c)) { isStream = true; continue; }
+        if (/\.mp4($|\?)/i.test(c) || /video\.twimg\.com/i.test(c)) { videoUrl = c; break; }
+      }
     }
-    return { images: images, video: video };
+    return { images: images, videoUrl: videoUrl, isStream: isStream, hasVideo: hasVideo };
   }
 
   function dlHasMedia(art) {
@@ -1447,18 +1460,25 @@
 
   async function dlDownload(art, id) {
     const h = dlHandle(art);
-    const m = dlMedia(art);
+    const m = dlCollect(art);
     const items = [];
     m.images.forEach((u, i) => items.push({ u: u, name: dlSanitize(h + '_' + id + '_' + (i + 1) + '.' + dlExtOf(u)) }));
-    if (m.video) items.push({ u: m.video, name: dlSanitize(h + '_' + id + '_video.mp4') });
-    if (!items.length) { toast('这条推文没有可下载的图片或视频'); return; }
+    if (m.videoUrl) items.push({ u: m.videoUrl, name: dlSanitize(h + '_' + id + '_video.mp4') });
+    if (!items.length) {
+      if (m.hasVideo) toast('该推文含视频，但为流媒体，当前版本暂不支持下载');
+      else toast('这条推文没有可下载的图片或视频');
+      return;
+    }
     toast('开始下载 ' + items.length + ' 个文件…');
     let okN = 0, failN = 0;
     for (let i = 0; i < items.length; i++) {
       try { await dlSave(items[i].u, items[i].name); okN++; }
       catch (e) { failN++; }
     }
-    toast('下载完成：成功 ' + okN + (failN ? ' · 失败 ' + failN + '（视频若为流媒体则暂不支持）' : ''));
+    let msg = '下载完成：成功 ' + okN;
+    if (failN) msg += ' · 失败 ' + failN;
+    if (m.hasVideo && !m.videoUrl) msg += '（视频为流媒体暂不支持）';
+    toast(msg);
   }
 
   function dlDecorate(art) {
