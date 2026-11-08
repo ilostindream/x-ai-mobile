@@ -7,17 +7,17 @@
 .xam-m-fab {
   position: fixed;
   right: 16px;
-  bottom: 88px;
+  bottom: 16px;
   z-index: 2147483000;
-  display: none;
+  display: flex; /* v1.0.1：常驻可见，不再靠「检测到编辑器」才显示 */
   align-items: center;
   justify-content: center;
   width: 52px;
   height: 52px;
   padding: 0;
-  border: 0;
+  border: 2px solid rgba(255, 255, 255, .55);
   border-radius: 50%;
-  background: #1d9bf0;
+  background: #536471;
   color: #fff;
   font-size: 15px;
   font-weight: 700;
@@ -28,8 +28,10 @@
   -webkit-tap-highlight-color: transparent;
 }
 .xam-m-fab.xam-m-show { display: flex; }
+.xam-m-fab.xam-m-ready { background: #1d9bf0; }
+.xam-m-fab.xam-m-idle { background: #536471; opacity: .8; }
 .xam-m-fab:active { transform: scale(.94); }
-.xam-m-fab.xam-m-busy { background: #8899a6; }
+.xam-m-fab.xam-m-busy { background: #8899a6; opacity: 1; }
 
 .xam-m-mask {
   position: fixed;
@@ -133,6 +135,7 @@
   -webkit-user-select: text;
 }
 .xam-m-card.xam-m-err { color: #a32d2d; font-size: 13px; }
+.xam-m-card.xam-m-diag { font-size: 12px; line-height: 1.9; user-select: text; -webkit-user-select: text; }
 .xam-m-status { margin-top: 10px; font-size: 13px; min-height: 20px; color: #536471; }
 
 .xam-m-toast {

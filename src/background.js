@@ -160,9 +160,14 @@ async function testConnection(baseIn, key) {
   }
 }
 
+function extensionVersion() {
+  try { return chrome.runtime.getManifest().version; } catch (e) { return '1.0.1'; }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const m = msg || {};
   const job = (async () => {
+    if (m.type === 'xam_m_ping') return { ok: true, version: extensionVersion() };
     if (m.type === 'xam_m_ai') return await callLLM(m.payload || {});
     if (m.type === 'xam_m_ai_test') return await testConnection(m.base, m.key);
     if (m.type === 'xam_m_ai_host') return { ok: await ensureHost(normBase(m.base)) };

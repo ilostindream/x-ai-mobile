@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "注入探针 · 排错用",
+  "short_name": "探针",
+  "version": "1.0.0",
+  "description": "只用于确认手机浏览器是否真的注入了内容脚本。任何普通网页顶部出现绿色横幅即代表注入正常，验证完可删除。",
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["probe.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ]
+}

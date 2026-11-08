@@ -60,7 +60,7 @@ const bg = bgCtx.__bg;
 
 const ctCtx = ctxOf({ STYLE_MARK: '【说话风格·最高优先级】' });
 vm.runInContext(pureOf(content, 'content') +
-  '\n globalThis.__ct = { norm, styleNotes, systemPrompt, userMessage, fitMaxChars, aiErrorHint, isKnownHost };', ctCtx);
+  '\n globalThis.__ct = { norm, styleNotes, systemPrompt, userMessage, fitMaxChars, aiErrorHint, isKnownHost, fabBottom, matchHost, diagText };', ctCtx);
 const ct = ctCtx.__ct;
 
 /* ---------------- 1. manifest 与文件清单 ---------------- */
@@ -68,31 +68,47 @@ console.log('\n[1] 扩展结构');
 
 t('manifest 是 root 级 MV3，可直接被移动浏览器导入', () => {
   assert.strictEqual(manifest.manifest_version, 3);
-  assert.strictEqual(manifest.version, '1.0.0');
+  assert.strictEqual(manifest.version, '1.0.1');
   assert.ok(!manifest.options_page, '不应依赖设置页入口');
   assert.ok(!manifest.action, '不应依赖工具栏弹窗');
   assert.strictEqual(manifest.background.service_worker, 'src/background.js');
-  assert.ok(Array.isArray(manifest.host_permissions) && manifest.host_permissions.indexOf('https://api.deepseek.com/*') >= 0);
+  assert.ok(manifest.host_permissions.indexOf('https://api.deepseek.com/*') >= 0);
   assert.deepStrictEqual(manifest.optional_host_permissions, ['https://*/*']);
   assert.deepStrictEqual(manifest.permissions, ['storage']);
 });
 
-t('两段 content_scripts：MAIN 清空桥 + ISOLATED 业务逻辑与样式', () => {
+t('v1.0.1 单条 ISOLATED content_script：不再声明 world:MAIN', () => {
   const cs = manifest.content_scripts;
-  assert.strictEqual(cs.length, 2);
-  assert.strictEqual(cs[0].world, 'MAIN');
-  assert.deepStrictEqual(cs[0].js, ['src/inject.js']);
-  assert.strictEqual(cs[1].world, 'ISOLATED');
-  assert.deepStrictEqual(cs[1].js, ['src/content.js']);
-  assert.deepStrictEqual(cs[1].css, ['src/styles.css']);
-  assert.strictEqual(cs[0].run_at, 'document_start');
-  assert.ok(cs[0].matches.indexOf('https://x.com/*') >= 0);
+  assert.strictEqual(cs.length, 1, '手机浏览器对 world:MAIN 支持不稳定，必须单条');
+  assert.ok(!('world' in cs[0]), '不得再出现 world 字段');
+  assert.deepStrictEqual(cs[0].js, ['src/content.js']);
+  assert.deepStrictEqual(cs[0].css, ['src/styles.css']);
+  assert.strictEqual(cs[0].run_at, 'document_idle');
+  ['https://x.com/*', 'https://*.x.com/*', 'https://twitter.com/*', 'https://*.twitter.com/*']
+    .forEach((p) => assert.ok(cs[0].matches.indexOf(p) >= 0, '缺匹配：' + p));
+  ['https://x.com/*', 'https://*.x.com/*', 'https://twitter.com/*', 'https://*.twitter.com/*']
+    .forEach((p) => assert.ok(manifest.host_permissions.indexOf(p) >= 0, '缺站点权限：' + p));
+  const war = manifest.web_accessible_resources;
+  assert.ok(Array.isArray(war) && war.length === 1);
+  assert.deepStrictEqual(war[0].resources, ['src/inject.js']);
+  assert.ok(war[0].matches.indexOf('https://x.com/*') >= 0);
 });
 
 t('manifest 引用的文件与图标全部存在', () => {
   const files = [manifest.background.service_worker, 'src/inject.js', 'src/content.js', 'src/styles.css',
     manifest.icons['16'], manifest.icons['48'], manifest.icons['128']];
   files.forEach((f) => assert.ok(fs.existsSync(path.join(root, f)), '缺文件：' + f));
+});
+
+t('注入探针包：零权限、全站匹配、只显示横幅', () => {
+  const pm = JSON.parse(read('probe/manifest.json'));
+  const pj = read('probe/probe.js');
+  assert.strictEqual(pm.manifest_version, 3);
+  assert.deepStrictEqual(pm.content_scripts[0].matches, ['<all_urls>']);
+  assert.strictEqual(pm.content_scripts[0].run_at, 'document_idle');
+  assert.ok(!pm.permissions && !pm.host_permissions, '探针不该申请任何权限');
+  assert.ok(!/fetch\(|XMLHttpRequest|chrome\./.test(pj), '探针不得联网或调用扩展 API');
+  assert.ok(pj.indexOf('扩展已注入') >= 0 && pj.indexOf('setInterval') >= 0);
 });
 
 /* ---------------- 2. 后台纯函数 ---------------- */
@@ -197,16 +213,62 @@ t('MAIN world 桥与 ISOLATED 使用同一组消息标识', () => {
   assert.ok(inject.indexOf('__lexicalEditor') >= 0, '清空必须走编辑器框架自身 API');
 });
 
-t('悬浮球不依赖桌面工具栏 DOM，样式为触控尺寸', () => {
+t('悬浮球常驻可见、避开软键盘、不依赖桌面工具栏 DOM', () => {
   assert.ok(!content.includes('data-testid="toolBar"'), '不应绑定桌面工具栏锚点');
   assert.ok(content.indexOf('isContentEditable') >= 0, '编辑器判定只认 isContentEditable');
+  assert.ok(content.indexOf("classList.toggle('xam-m-show'") < 0, '不得再用 display:none 靠检测才显示');
+  assert.ok(content.indexOf('bootBridge') >= 0 && content.indexOf('chrome.runtime.getURL') >= 0, 'MAIN 桥改为动态注入');
+  assert.ok(content.indexOf('visualViewport') >= 0 && content.indexOf('updateFabPos') >= 0, '缺软键盘避让');
+  assert.ok(content.indexOf('setInterval(() => { syncFab(); }, 2000)') >= 0, '缺 SPA 守护');
   assert.ok(styles.indexOf('.xam-m-fab') >= 0 && styles.indexOf('min-height: 44px') >= 0);
+  assert.ok(styles.indexOf('display: flex; /* v1.0.1') >= 0, '球必须默认可见');
+  assert.ok(styles.indexOf('.xam-m-fab.xam-m-ready') >= 0 && styles.indexOf('.xam-m-fab.xam-m-idle') >= 0);
   assert.ok(styles.indexOf('prefers-color-scheme: dark') >= 0, '缺深色适配');
+});
+
+t('页面内自检覆盖注入/域名/编辑器/MAIN桥/存储/后台', () => {
+  assert.ok(content.indexOf('showDiag') >= 0 && content.indexOf('diagText') >= 0);
+  assert.ok(content.indexOf("send('xam_m_ping'") >= 0, '自检必须 ping 后台');
+  assert.ok(background.indexOf('xam_m_ping') >= 0, '后台必须响应 ping');
+  assert.ok(content.indexOf('站点权限') >= 0 && content.indexOf('无痕') >= 0, '帮助里要有排错清单');
+  assert.ok(content.indexOf('注入探针') >= 0, '要引导用户用探针二分定位');
+  assert.ok(styles.indexOf('.xam-m-diag') >= 0);
 });
 
 t('配置完全页面内完成，未依赖设置页或弹窗', () => {
   assert.ok(content.indexOf('showSettings') >= 0 && content.indexOf('xam_m_ai_test') >= 0);
   assert.ok(content.indexOf('chrome.storage.local.set') >= 0);
-  assert.ok(!/openOptionsPage|chrome\.runtime\.getURL/.test(content));
+  assert.ok(!/openOptionsPage/.test(content));
   assert.ok(content.indexOf('自建代理') >= 0, '缺隐私提示');
+});
+
+/* ---------------- 5. v1.0.1 兼容逻辑 ---------------- */
+console.log('\n[5] 兼容与自检纯函数');
+
+t('软键盘避让：按 visualViewport 抬高悬浮球并设上限', () => {
+  assert.strictEqual(ct.fabBottom(1200, 1200, 0), 16, '键盘未弹出时贴底 16px');
+  assert.strictEqual(ct.fabBottom(1200, 800, 0), 416, '键盘 400px 时抬到键盘上方');
+  assert.strictEqual(ct.fabBottom(1200, 400, 0), 736, '抬升量封顶 60% 屏高');
+  assert.strictEqual(ct.fabBottom(1200, 800, 100), 316);
+  assert.strictEqual(ct.fabBottom(0, 0, 0), 16, '无 visualViewport 时退回贴底');
+});
+
+t('域名匹配覆盖 x.com / twitter.com 及其子域', () => {
+  const pats = ['https://x.com/*', 'https://*.x.com/*', 'https://twitter.com/*', 'https://*.twitter.com/*'];
+  ['x.com', 'mobile.x.com', 'twitter.com', 'mobile.twitter.com'].forEach((h) => assert.ok(ct.matchHost(h, pats), h));
+  ['example.com', 'notx.com', ''].forEach((h) => assert.ok(!ct.matchHost(h, pats), h));
+});
+
+t('自检文本逐项标出成功与异常，便于截图反馈', () => {
+  const s = ct.diagText({
+    injected: true, href: 'https://x.com/i/status/1', hostMatch: true,
+    editor: false, editorCount: 0, bridgeOk: false, bridgeText: '被页面 CSP 拦截',
+    storageOk: true, storageText: '读写正常', pingOk: false, pingText: '后台无响应'
+  });
+  assert.ok(s.indexOf('✅ 内容脚本已注入') >= 0);
+  assert.ok(s.indexOf('https://x.com/i/status/1') >= 0);
+  assert.ok(s.indexOf('✅ 域名匹配') >= 0);
+  assert.ok(s.indexOf('⚠️ 回复框') >= 0);
+  assert.ok(s.indexOf('⚠️ MAIN 清空桥') >= 0 && s.indexOf('被页面 CSP 拦截') >= 0);
+  assert.ok(s.indexOf('✅ 本地存储') >= 0 && s.indexOf('⚠️ 后台通信') >= 0);
 });

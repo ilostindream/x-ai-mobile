@@ -9,11 +9,17 @@
  */
 (function () {
   const CFG_KEY = 'xam_mobile_ai_cfg_v1';
+  const VERSION = '1.0.1';
+  const BRIDGE_FILE = 'src/inject.js';
   const DEFAULT_BASE = 'https://api.deepseek.com';
   const DEFAULT_MODEL = 'deepseek-flash';
   const STYLE_MARK = '【说话风格·最高优先级】';
   const ED_REQ = '__XAM_M_ED_REQ__';
   const ED_RES = '__XAM_M_ED_RES__';
+  const MATCH_PATTERNS = [
+    'https://x.com/*', 'https://*.x.com/*',
+    'https://twitter.com/*', 'https://*.twitter.com/*'
+  ];
 
   const STYLES = [
     { label: '智能匹配', prompt: '根据推文内容自动选择最合适的口吻：内容专业就专业接话，轻松就轻松接话' },
@@ -103,6 +109,39 @@
   function isKnownHost(base) {
     try { return KNOWN_HOSTS.indexOf(new URL(base).hostname) >= 0; } catch (e) { return false; }
   }
+
+  /* 键盘弹出时把悬浮球抬到可视区底部：fixed 相对 layout viewport，
+   * 安卓软键盘会盖住 bottom:16px 的元素，这里按 visualViewport 补上被遮住的高度。 */
+  function fabBottom(innerHeight, vvHeight, vvOffsetTop) {
+    const ih = Number(innerHeight) || 0;
+    const vh = Number(vvHeight) || 0;
+    const vt = Number(vvOffsetTop) || 0;
+    if (vh <= 0 || ih <= 0) return 16;
+    const hidden = Math.max(0, ih - vh - vt);
+    return 16 + Math.min(hidden, Math.max(0, ih * 0.6));
+  }
+
+  function matchHost(hostname, patterns) {
+    const h = String(hostname || '').toLowerCase();
+    return (patterns || []).some((p) => {
+      const host = String(p).replace(/^https?:\/\//, '').split('/')[0];
+      if (host === h) return true;
+      return host.indexOf('*.') === 0 && h.endsWith(host.slice(1));
+    });
+  }
+
+  function diagText(d) {
+    const rows = [
+      ['内容脚本已注入', d.injected, '能看到这个面板就说明脚本跑起来了'],
+      ['当前地址', true, d.href || '（读取失败）'],
+      ['域名匹配', d.hostMatch, d.hostMatch ? '在扩展匹配范围内' : '不在匹配范围，检查是否开了代理域名'],
+      ['回复框', d.editor, d.editorCount ? ('检测到 ' + d.editorCount + ' 个可编辑区') : '未检测到 contenteditable'],
+      ['MAIN 清空桥', d.bridgeOk, d.bridgeText || '未知'],
+      ['本地存储', d.storageOk, d.storageText || 'chrome.storage.local'],
+      ['后台通信', d.pingOk, d.pingText || '未检测']
+    ];
+    return rows.map((r) => (r[1] ? '✅ ' : '⚠️ ') + r[0] + '：' + r[2]).join('\n');
+  }
   /* PURE-END */
 
   let cfg = { base: DEFAULT_BASE, model: DEFAULT_MODEL, key: '', notes: '' };
@@ -114,6 +153,10 @@
   let toastEl = null;
   let toastTimer = null;
   let syncTimer = null;
+  let storageOk = false;
+  let storageText = 'chrome.storage.local';
+  let bridgeText = '未注入';
+  let bridgeOk = false;
 
   function el(tag, cls, text) {
     const n = document.createElement(tag);
@@ -150,13 +193,35 @@
   function loadCfg() {
     try {
       chrome.storage.local.get([CFG_KEY], (res) => {
+        const err = chrome.runtime && chrome.runtime.lastError;
+        if (err) { storageOk = false; storageText = '读取失败：' + err.message; return; }
+        storageOk = true;
+        storageText = '读写正常';
         const d = res && res[CFG_KEY];
         if (d && typeof d === 'object') cfg = Object.assign({}, cfg, d);
       });
       chrome.storage.onChanged.addListener((ch, area) => {
         if (area === 'local' && ch[CFG_KEY]) cfg = Object.assign({}, cfg, ch[CFG_KEY].newValue || {});
       });
-    } catch (e) { /* ignore */ }
+    } catch (e) { storageOk = false; storageText = '不支持：' + e.message; }
+  }
+
+  /* v1.0.1：不再在 manifest 里声明 world:MAIN（部分手机浏览器会整包跳过），
+   * 改为按需把桥脚本作为扩展资源注入页面；被 CSP 拦下也不影响生成与复制。 */
+  function bootBridge() {
+    if (document.querySelector('script[data-xam-m-bridge]')) return;
+    try {
+      const s = document.createElement('script');
+      s.src = chrome.runtime.getURL(BRIDGE_FILE);
+      s.setAttribute('data-xam-m-bridge', '1');
+      s.onload = () => { bridgeOk = true; bridgeText = '已注入（换一条可清空重写）'; s.setAttribute('data-state', 'ok'); };
+      s.onerror = () => { bridgeOk = false; bridgeText = '被页面 CSP 拦截，换一条只给可复制草稿'; s.setAttribute('data-state', 'blocked'); };
+      (document.head || document.documentElement).appendChild(s);
+      bridgeText = '正在注入…';
+    } catch (e) {
+      bridgeOk = false;
+      bridgeText = '浏览器不支持：' + e.message;
+    }
   }
 
   function visible(node) {
@@ -205,11 +270,12 @@
   }
 
   function ensureFab() {
-    if (document.getElementById('xam-m-fab')) return;
+    const old = document.getElementById('xam-m-fab');
+    if (old) return old;
     const b = el('button', 'xam-m-fab', 'AI');
     b.id = 'xam-m-fab';
     b.type = 'button';
-    b.title = 'AI 评论';
+    b.title = 'AI 评论（点开可选风格 / 自检）';
     b.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -218,14 +284,27 @@
       showMainPanel();
     });
     (document.body || document.documentElement).appendChild(b);
+    return b;
+  }
+
+  function updateFabPos() {
+    const fab = document.getElementById('xam-m-fab');
+    if (!fab) return;
+    try {
+      const vv = window.visualViewport;
+      fab.style.bottom = fabBottom(window.innerHeight, vv && vv.height, vv && vv.offsetTop) + 'px';
+    } catch (e) { /* ignore */ }
   }
 
   function syncFab() {
-    ensureFab();
-    const fab = document.getElementById('xam-m-fab');
+    const fab = ensureFab();
     if (!fab) return;
-    fab.classList.toggle('xam-m-show', !!findEditor());
+    const hasEditor = !!findEditor();
+    // v1.0.1：球常驻可见，只用颜色区分状态，避免「没检测到编辑器=完全看不到」的假故障
+    fab.classList.toggle('xam-m-ready', hasEditor);
+    fab.classList.toggle('xam-m-idle', !hasEditor);
     fab.classList.toggle('xam-m-busy', busy);
+    updateFabPos();
   }
 
   function scheduleSync() {
@@ -271,6 +350,10 @@
       b.style.width = '100%';
       p.appendChild(b);
       p.appendChild(el('div', 'xam-m-note', '还没填 API Key。点上面按钮填接口地址 / Key / 模型；Key 只存在这台设备的浏览器里，不上传。'));
+      const drow = el('div', 'xam-m-row');
+      drow.appendChild(mkBtn('🔍 自检 / 排错', 'xam-m-ghost', showDiag));
+      drow.appendChild(mkBtn('❓ 帮助', 'xam-m-ghost', showHelp));
+      p.appendChild(drow);
       return;
     }
     p.appendChild(el('div', 'xam-m-sec', '回复风格'));
@@ -288,18 +371,65 @@
     tools.appendChild(mkBtn('⚙ 设置', 'xam-m-ghost', showSettings));
     tools.appendChild(mkBtn('❓ 帮助', 'xam-m-ghost', showHelp));
     p.appendChild(tools);
+    const tools2 = el('div', 'xam-m-row');
+    tools2.appendChild(mkBtn('🔍 自检 / 排错', 'xam-m-ghost', showDiag));
+    p.appendChild(tools2);
+  }
+
+  function showDiag() {
+    const p = openPanel('🔍 自检 / 排错');
+    p.appendChild(el('div', 'xam-m-sub', '版本 ' + VERSION + ' · 逐项确认扩展到底有没有跑起来'));
+    const box = el('div', 'xam-m-card xam-m-diag');
+    p.appendChild(box);
+    const d = {
+      injected: true,
+      href: location.href,
+      hostMatch: matchHost(location.hostname, MATCH_PATTERNS),
+      editor: !!findEditor(),
+      editorCount: document.querySelectorAll('[contenteditable]').length,
+      bridgeOk: bridgeOk,
+      bridgeText: bridgeText,
+      storageOk: storageOk,
+      storageText: storageText,
+      pingOk: false,
+      pingText: '正在检测…'
+    };
+    const render = () => { box.textContent = diagText(d); };
+    render();
+    const note = el('div', 'xam-m-note');
+    note.textContent = '看不到右下角 AI 球时依次检查：\n' +
+      '① 本页是不是无痕标签（无痕通常默认禁用扩展）；\n' +
+      '② 管理扩展 → 本扩展右侧 ⋮ → 网站访问 / 站点权限，允许 x.com 或设为「所有网站」；\n' +
+      '③ 完全关掉这个标签页，重新打开 x.com（装完扩展必须刷新页面）；\n' +
+      '④ 仍不行就装「注入探针」包，在任何网页顶部看到绿色横幅即代表浏览器允许注入。\n' +
+      '灰色球＝当前没检测到回复框，仍可点开填 Key 和自检。';
+    p.appendChild(note);
+    const row = el('div', 'xam-m-row');
+    row.appendChild(mkBtn('↻ 重新检测', 'xam-m-ghost', showDiag));
+    row.appendChild(mkBtn('返回', 'xam-m-primary', showMainPanel));
+    p.appendChild(row);
+    send('xam_m_ping', {}, (res) => {
+      d.pingOk = !!(res && res.ok);
+      d.pingText = d.pingOk
+        ? ('后台正常（' + ((res && res.version) || '?') + '）')
+        : ('后台无响应：' + ((res && res.error) || '扩展可能被系统回收，重启浏览器'));
+      if (panelEl === p) render();
+    });
   }
 
   function showHelp() {
     const p = openPanel('使用说明');
     const n = el('div', 'xam-m-note');
-    n.textContent = '1. 先点开一条推文的「回复」，看到输入光标后右下角会出现 AI 悬浮球。\n' +
-      '2. 点悬浮球选风格 → 草稿自动填入回复框，审核后自己点发送。\n' +
-      '3. 浏览器不接受自动填入时，草稿会显示在卡片里，点「复制草稿」后长按回复框粘贴。\n' +
-      '4. 建议在浏览器菜单开「桌面站点」，DOM 更接近电脑版，自动填入成功率更高。\n' +
-      '5. 接口地址可填自建代理，Key 就不必留在手机上；本扩展不上传任何数据。';
+    n.textContent = '1. 右下角 AI 球常驻：蓝色＝已检测到回复框，灰色＝暂未检测到（仍可点开设置）。\n' +
+      '2. 先点开一条推文的「回复」，再点球 → ⚙ 设置，填接口地址 / Key / 模型并测试连接。\n' +
+      '3. 选风格生成 → 草稿自动填入回复框，审核后自己点发送。\n' +
+      '4. 浏览器不接受自动填入时，草稿会显示在卡片里，点「复制草稿」后长按回复框粘贴。\n' +
+      '5. 建议开「桌面站点」，DOM 更接近电脑版，自动填入成功率更高。\n' +
+      '6. 接口地址可填自建代理，Key 就不必留在手机上；本扩展不上传任何数据。\n' +
+      '7. 球没出现 / 功能没反应：点「🔍 自检」看是哪一环断了。';
     p.appendChild(n);
     const row = el('div', 'xam-m-row');
+    row.appendChild(mkBtn('🔍 自检', 'xam-m-ghost', showDiag));
     row.appendChild(mkBtn('返回', 'xam-m-primary', showMainPanel));
     p.appendChild(row);
   }
@@ -525,18 +655,33 @@
     });
   }
 
+  let booted = false;
   function init() {
+    if (booted) return;
+    booted = true;
     loadCfg();
-    ensureFab();
     syncFab();
+    bootBridge();
+    updateFabPos();
     try {
       const mo = new MutationObserver(scheduleSync);
       mo.observe(document.documentElement, { childList: true, subtree: true });
     } catch (e) { /* ignore */ }
     window.addEventListener('scroll', scheduleSync, { passive: true });
-    window.addEventListener('resize', scheduleSync);
+    window.addEventListener('resize', () => { scheduleSync(); updateFabPos(); });
+    try {
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', updateFabPos);
+        window.visualViewport.addEventListener('scroll', updateFabPos);
+      }
+    } catch (e) { /* ignore */ }
+    // X 是 SPA，整棵 DOM 可能被换掉；定时把球找回来，状态色也跟得上
+    setInterval(() => { syncFab(); }, 2000);
   }
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-  else init();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init, { once: true });
+    setTimeout(init, 800);
+  } else init();
+  setTimeout(init, 2500);
 })();

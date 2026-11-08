@@ -2,10 +2,14 @@
   "manifest_version": 3,
   "name": "X助手 · 手机 AI 评论",
   "short_name": "AI 评论",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "在手机浏览器里为 X 回复一键生成评论草稿。数据只存本机，接口可指向自建代理。",
   "permissions": ["storage"],
   "host_permissions": [
+    "https://x.com/*",
+    "https://*.x.com/*",
+    "https://twitter.com/*",
+    "https://*.twitter.com/*",
     "https://api.deepseek.com/*",
     "https://api.openai.com/*",
     "https://api.moonshot.cn/*",
@@ -21,19 +25,27 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://x.com/*", "https://twitter.com/*"],
-      "js": ["src/inject.js"],
-      "run_at": "document_start",
-      "world": "MAIN",
-      "all_frames": false
-    },
-    {
-      "matches": ["https://x.com/*", "https://twitter.com/*"],
+      "matches": [
+        "https://x.com/*",
+        "https://*.x.com/*",
+        "https://twitter.com/*",
+        "https://*.twitter.com/*"
+      ],
       "js": ["src/content.js"],
       "css": ["src/styles.css"],
-      "run_at": "document_start",
-      "world": "ISOLATED",
+      "run_at": "document_idle",
       "all_frames": false
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["src/inject.js"],
+      "matches": [
+        "https://x.com/*",
+        "https://*.x.com/*",
+        "https://twitter.com/*",
+        "https://*.twitter.com/*"
+      ]
     }
   ],
   "icons": {
