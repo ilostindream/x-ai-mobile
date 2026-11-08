@@ -32,6 +32,17 @@
 .xam-m-fab.xam-m-idle { background: #536471; opacity: .8; }
 .xam-m-fab:active { transform: scale(.94); }
 .xam-m-fab.xam-m-busy { background: #8899a6; opacity: 1; }
+/* v1.1.0：缩小后仍留一个可点回来的入口，绝不把球彻底藏掉 */
+.xam-m-fab.xam-m-mini {
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  min-height: 20px;
+  border-width: 1px;
+  font-size: 0;
+  opacity: .35;
+}
+.xam-m-fab.xam-m-dragging { opacity: .85; }
 
 .xam-m-mask {
   position: fixed;
@@ -136,6 +147,29 @@
 }
 .xam-m-card.xam-m-err { color: #a32d2d; font-size: 13px; }
 .xam-m-card.xam-m-diag { font-size: 12px; line-height: 1.9; user-select: text; -webkit-user-select: text; }
+.xam-m-card.xam-m-ctx { font-size: 12px; line-height: 1.6; color: #536471; }
+.xam-m-card.xam-m-edit,
+.xam-m-card.xam-m-code {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  color: inherit;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.xam-m-card.xam-m-code {
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre;
+  overflow: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.xam-m-toggle { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 13px; }
+.xam-m-toggle input { width: 18px; height: 18px; flex: none; }
+.xam-m-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.xam-m-list .xam-m-btn { width: 100%; text-align: left; }
 .xam-m-status { margin-top: 10px; font-size: 13px; min-height: 20px; color: #536471; }
 
 .xam-m-toast {
@@ -164,5 +198,6 @@
   .xam-m-input { background: #202327; border-color: #38444d; color: #e7e9ea; }
   .xam-m-note, .xam-m-card { background: #202327; border-color: #38444d; color: #e7e9ea; }
   .xam-m-card.xam-m-err { color: #f09595; }
+  .xam-m-card.xam-m-ctx { color: #8b98a5; }
   .xam-m-toast { background: #eff3f4; color: #0f1419; }
 }

@@ -1,16 +1,21 @@
 'use strict';
 /* X助手 · 手机 AI 评论 —— 内容脚本（隔离世界）
  * 设计原则：
- *  1. 不依赖 X 的工具栏 DOM，只在检测到可见的 contenteditable 时显示右下角悬浮球，
- *     这样桌面版、移动版、强制桌面站点三种布局都能用；
- *  2. 生成后只派发一次 paste 交给 X 的受控编辑器自己接管，绝不直接改 DOM；
- *  3. 自动填入失败一律降级为「草稿卡片 + 一键复制」，绝不在旧内容上叠加；
- *  4. 配置完全页面内完成，不依赖 options_page / 扩展弹窗（手机浏览器常无入口）。
+ *  1. 不依赖 X 的工具栏 DOM，悬浮球常驻，桌面版 / 移动版 / 强制桌面站点都能用；
+ *  2. 生成后只派发一次 paste 交给 X 的受控编辑器，明确失败后才降级，绝不叠加旧内容；
+ *  3. 自动填入失败一律降级为「可编辑草稿 + 一键复制」，换一条清空桥失败还会自动复制；
+ *  4. 配置、风格、历史、悬浮球位置全部页面内完成并存 chrome.storage.local，不依赖设置页；
+ *  5. 推荐把接口指向自建代理，让真 Key 只留在云端，手机只存令牌。
  */
 (function () {
   const CFG_KEY = 'xam_mobile_ai_cfg_v1';
-  const VERSION = '1.0.2';
+  const HIST_KEY = 'xam_mobile_ai_hist_v1';
+  const STYLES_KEY = 'xam_mobile_ai_styles_v1';
+  const POS_KEY = 'xam_mobile_ai_pos_v1';
+  const CTX_KEY = 'xam_mobile_ai_ctx_v1';
+  const VERSION = '1.1.0';
   const BRIDGE_FILE = 'src/inject.js';
+  const PROXY_FILE = 'proxy/worker.js';
   const DEFAULT_BASE = 'https://api.deepseek.com';
   const DEFAULT_MODEL = 'deepseek-flash';
   const STYLE_MARK = '【说话风格·最高优先级】';
@@ -110,6 +115,13 @@
     try { return KNOWN_HOSTS.indexOf(new URL(base).hostname) >= 0; } catch (e) { return false; }
   }
 
+  function proxyModeLabel(base) {
+    if (!base) return '未配置接口地址';
+    return isKnownHost(base)
+      ? '直连 AI 服务商：真 Key 存在这台手机，建议改自建代理'
+      : '自建代理 / 自定义端点：手机可以只存代理令牌';
+  }
+
   /* 键盘弹出时把悬浮球抬到可视区底部：fixed 相对 layout viewport，
    * 安卓软键盘会盖住 bottom:16px 的元素，这里按 visualViewport 补上被遮住的高度。 */
   function fabBottom(innerHeight, vvHeight, vvOffsetTop) {
@@ -119,6 +131,12 @@
     if (vh <= 0 || ih <= 0) return 16;
     const hidden = Math.max(0, ih - vh - vt);
     return 16 + Math.min(hidden, Math.max(0, ih * 0.6));
+  }
+
+  function clamp(v, lo, hi) {
+    const n = Number(v);
+    if (!isFinite(n)) return lo;
+    return Math.min(Math.max(n, lo), Math.max(lo, hi));
   }
 
   function matchHost(hostname, patterns) {
@@ -140,13 +158,128 @@
       ['本地存储', d.storageOk, d.storageText || 'chrome.storage.local'],
       ['后台通信', d.pingOk, d.pingText || '未检测']
     ];
+    (d.extra || []).forEach((r) => rows.push(r));
     return rows.map((r) => (r[1] ? '✅ ' : '⚠️ ') + r[0] + '：' + r[2]).join('\n');
+  }
+
+  /* ---- v1.1.0 新增纯逻辑：上下文、风格、配置迁移 ---- */
+  function shorten(s, n) {
+    const a = Array.from(String(s || ''));
+    const lim = Number(n) || 40;
+    return a.length > lim ? a.slice(0, lim).join('') + '…' : a.join('');
+  }
+
+  function contextSummary(ctx) {
+    const c = ctx || {};
+    return '正在回复 ' + (c.handle || '（未知作者）') + '：' + shorten(norm(c.text), 40) +
+      (c.source ? '\n来源：' + c.source : '');
+  }
+
+  function normalizeLimit(v) {
+    const n = parseInt(v, 10);
+    if (!isFinite(n) || n < 1) return 0;
+    return Math.min(200, n);
+  }
+
+  function mergeStyles(base, custom) {
+    const c = (custom && typeof custom === 'object') ? custom : {};
+    return (base || []).map((st) => {
+      const o = (c[st.label] && typeof c[st.label] === 'object') ? c[st.label] : {};
+      const prompt = (typeof o.prompt === 'string' && o.prompt.trim()) ? o.prompt.trim() : st.prompt;
+      const maxChars = ('maxChars' in o) ? normalizeLimit(o.maxChars) : (st.maxChars || 0);
+      const out = { label: st.label, prompt: prompt };
+      if (maxChars) out.maxChars = maxChars;
+      return out;
+    });
+  }
+
+  function maskKey(k) {
+    const s = String(k || '');
+    if (!s) return '（未设置）';
+    if (s.length <= 8) return s.slice(0, 2) + '****';
+    return s.slice(0, 3) + '****' + s.slice(-4);
+  }
+
+  function exportConfig(cfg, styles, includeKey) {
+    const c = cfg || {};
+    const out = {
+      _xam: 1,
+      from: 'mobile-ai',
+      base: String(c.base || DEFAULT_BASE),
+      model: String(c.model || DEFAULT_MODEL),
+      notes: String(c.notes || '')
+    };
+    if (includeKey) out.key = String(c.key || '');
+    out.styles = {};
+    Object.keys(styles || {}).slice(0, 30).forEach((k) => {
+      const v = styles[k] || {};
+      out.styles[String(k).slice(0, 20)] = {
+        prompt: String(v.prompt || '').slice(0, 500),
+        maxChars: normalizeLimit(v.maxChars)
+      };
+    });
+    return JSON.stringify(out, null, 2);
+  }
+
+  function parseConfig(text) {
+    let raw;
+    try { raw = JSON.parse(String(text || '')); } catch (e) { throw new Error('不是有效的 JSON 文本'); }
+    if (!raw || raw._xam !== 1) throw new Error('不是 X助手配置文本（缺 _xam:1）');
+    const base = String(raw.base || '').trim();
+    if (!/^https?:\/\//i.test(base)) throw new Error('接口地址必须以 http(s) 开头');
+    try { new URL(base); } catch (e) { throw new Error('接口地址格式不对'); }
+    const styles = {};
+    if (raw.styles && typeof raw.styles === 'object') {
+      Object.keys(raw.styles).slice(0, 30).forEach((k) => {
+        const v = raw.styles[k] || {};
+        styles[String(k).slice(0, 20)] = {
+          prompt: String(v.prompt || '').slice(0, 500),
+          maxChars: normalizeLimit(v.maxChars)
+        };
+      });
+    }
+    return {
+      base: base.replace(/\/+$/, ''),
+      key: String(raw.key || '').slice(0, 300),
+      hasKey: !!(raw.key && String(raw.key).length),
+      model: String(raw.model || DEFAULT_MODEL).slice(0, 80),
+      notes: String(raw.notes || '').slice(0, 500),
+      styles: styles
+    };
+  }
+
+  function desktopFields(cfg, includeKey) {
+    const c = cfg || {};
+    return '桌面版 AI 设置（xam_ai_cfg_v1）逐项复制：\n' +
+      '接口地址：' + String(c.base || DEFAULT_BASE) + '\n' +
+      'API Key：' + (includeKey ? String(c.key || '') : '（未导出，请手动填）') + '\n' +
+      '模型名：' + String(c.model || DEFAULT_MODEL) + '\n' +
+      '风格备注：' + (String(c.notes || '') || '（空）');
+  }
+  function desktopSnippet(cfg, includeKey) {
+    const c = cfg || {};
+    const patch = {
+      base: String(c.base || DEFAULT_BASE),
+      model: String(c.model || DEFAULT_MODEL),
+      notes: String(c.notes || '')
+    };
+    if (includeKey) patch.key = String(c.key || '');
+    return 'chrome.storage.local.get("xam_ai_cfg_v1", function (r) {\n' +
+      '  chrome.storage.local.set({ xam_ai_cfg_v1: Object.assign({}, r.xam_ai_cfg_v1 || {}, ' +
+      JSON.stringify(patch) + ') }, function () {\n' +
+      '    console.log("X助手 AI 配置已写入，请刷新设置页");\n' +
+      '  });\n' +
+      '});';
   }
   /* PURE-END */
 
   let cfg = { base: DEFAULT_BASE, model: DEFAULT_MODEL, key: '', notes: '' };
-  let lastStyle = STYLES[0];
+  let stylesCustom = {};
   let recent = [];
+  let fabPos = null;
+  let fabMini = false;
+  let manualCtx = null;
+  let lastStyle = STYLES[0];
   let busy = false;
   let maskEl = null;
   let panelEl = null;
@@ -157,6 +290,8 @@
   let storageText = 'chrome.storage.local';
   let bridgeText = '未注入';
   let bridgeOk = false;
+  let dragging = false;
+  let suppressClick = false;
 
   function el(tag, cls, text) {
     const n = document.createElement(tag);
@@ -178,33 +313,78 @@
     } catch (e) { /* ignore */ }
   }
 
-  function send(type, data, cb) {
+  /* 安卓 service worker 常被系统回收，首次点击可能报「后台无响应」。
+   * 只对连接级错误静默重试一次，业务错误（Key 无效、余额不足等）原样返回。 */
+  function send(type, data, cb, attempt) {
+    const n = attempt || 0;
     const msg = Object.assign({ type: type }, data || {});
+    const retry = () => {
+      if (n >= 1 || type === 'xam_m_ping') {
+        cb && cb({ ok: false, error: '后台无响应，请重新打开页面再试' });
+        return;
+      }
+      setTimeout(() => send(type, data, cb, n + 1), 450);
+    };
     try {
       chrome.runtime.sendMessage(msg, (res) => {
-        const err = chrome.runtime.lastError;
-        cb && cb(err ? { ok: false, error: err.message } : (res || { ok: false, error: '后台无响应' }));
+        const err = chrome.runtime && chrome.runtime.lastError;
+        const txt = String((res && res.error) || (err && err.message) || '');
+        const transient = !!err || !res ||
+          (res.ok === false && /后台无响应|接收端不存在|context invalidated|Could not establish|Extension context|无响应/i.test(txt));
+        if (transient) { retry(); return; }
+        cb && cb(res || { ok: false, error: '后台无响应' });
       });
     } catch (e) {
-      cb && cb({ ok: false, error: e.message });
+      if (n < 1 && type !== 'xam_m_ping') setTimeout(() => send(type, data, cb, n + 1), 450);
+      else cb && cb({ ok: false, error: e.message });
     }
   }
 
-  function loadCfg() {
+  function put(key, val, cb) {
     try {
-      chrome.storage.local.get([CFG_KEY], (res) => {
+      chrome.storage.local.set({ [key]: val }, () => {
+        const err = chrome.runtime && chrome.runtime.lastError;
+        cb && cb(!err);
+      });
+    } catch (e) { cb && cb(false); }
+  }
+
+  function loadState() {
+    try {
+      chrome.storage.local.get([CFG_KEY, HIST_KEY, STYLES_KEY, POS_KEY, CTX_KEY], (res) => {
         const err = chrome.runtime && chrome.runtime.lastError;
         if (err) { storageOk = false; storageText = '读取失败：' + err.message; return; }
         storageOk = true;
         storageText = '读写正常';
-        const d = res && res[CFG_KEY];
-        if (d && typeof d === 'object') cfg = Object.assign({}, cfg, d);
+        const d = res || {};
+        if (d[CFG_KEY] && typeof d[CFG_KEY] === 'object') cfg = Object.assign({}, cfg, d[CFG_KEY]);
+        if (Array.isArray(d[HIST_KEY])) recent = d[HIST_KEY].filter((x) => typeof x === 'string').slice(-20);
+        if (d[STYLES_KEY] && typeof d[STYLES_KEY] === 'object') stylesCustom = d[STYLES_KEY];
+        if (d[POS_KEY] && typeof d[POS_KEY] === 'object') {
+          fabPos = d[POS_KEY];
+          fabMini = !!d[POS_KEY].mini;
+        }
+        if (d[CTX_KEY] && typeof d[CTX_KEY] === 'object') manualCtx = d[CTX_KEY];
+        syncFab();
       });
       chrome.storage.onChanged.addListener((ch, area) => {
-        if (area === 'local' && ch[CFG_KEY]) cfg = Object.assign({}, cfg, ch[CFG_KEY].newValue || {});
+        if (area !== 'local') return;
+        if (ch[CFG_KEY]) cfg = Object.assign({}, cfg, ch[CFG_KEY].newValue || {});
+        if (ch[HIST_KEY] && Array.isArray(ch[HIST_KEY].newValue)) recent = ch[HIST_KEY].newValue.slice(-20);
+        if (ch[STYLES_KEY]) stylesCustom = ch[STYLES_KEY].newValue || {};
+        if (ch[POS_KEY]) {
+          fabPos = ch[POS_KEY].newValue || null;
+          fabMini = !!(fabPos && fabPos.mini);
+          applyMini();
+          updateFabPos();
+        }
+        if (ch[CTX_KEY]) manualCtx = ch[CTX_KEY].newValue || null;
       });
     } catch (e) { storageOk = false; storageText = '不支持：' + e.message; }
   }
+
+  function saveHistory() { put(HIST_KEY, recent.slice(-20)); }
+  function styleList() { return mergeStyles(STYLES, stylesCustom); }
 
   /* v1.0.1：不再在 manifest 里声明 world:MAIN（部分手机浏览器会整包跳过），
    * 改为按需把桥脚本作为扩展资源注入页面；被 CSP 拦下也不影响生成与复制。 */
@@ -288,7 +468,10 @@
 
   function editorDump() {
     let list = [];
-    try { list = Array.prototype.slice.call(document.querySelectorAll(EDITOR_SEL)); } catch (e) { /* ignore */ }
+    try {
+      list = Array.prototype.slice.call(document.querySelectorAll(EDITOR_SEL))
+        .filter((n) => !n.closest('.xam-m-panel'));
+    } catch (e) { /* ignore */ }
     if (!list.length) return '页面里没有任何 contenteditable / textarea / textbox 候选（编辑器可能在 iframe）';
     return list.slice(0, 10).map((n, i) => {
       let r = null;
@@ -335,24 +518,48 @@
     return false;
   }
 
-  function tweetContext() {
-    const sels = ['#layers [data-testid="tweetText"]', 'article [data-testid="tweetText"]', '[data-testid="tweetText"]'];
+  /* v1.1.0：只取「被回复的那条推文」。
+   * 回复弹层里往往同时有别人的评论、时间线上还有别的推文，
+   * 以前取页面第一个 tweetText 会答非所问；现在按作用域Priority锁定原推。 */
+  function pickContext() {
+    if (manualCtx && norm(manualCtx.text)) {
+      return { text: norm(manualCtx.text), handle: norm(manualCtx.handle), source: '手动指定' };
+    }
+    const ed = findEditor();
+    const scopes = [];
+    if (ed) {
+      const dlg = ed.closest('[role="dialog"]') || ed.closest('#layers');
+      if (dlg) scopes.push([dlg, '回复弹层']);
+      const card = ed.closest('article') || ed.closest('[data-testid="tweet"]');
+      if (card) scopes.push([card, '回复框所在卡片']);
+    }
+    const layer = document.querySelector('#layers');
+    if (layer && !scopes.some((s) => s[0] === layer)) scopes.push([layer, '回复弹层']);
+    scopes.push([document, '页面兜底']);
+
     let node = null;
     let text = '';
-    for (let i = 0; i < sels.length && !text; i++) {
-      const list = document.querySelectorAll(sels[i]);
+    let source = '';
+    for (let i = 0; i < scopes.length && !text; i++) {
+      const root = scopes[i][0];
+      let list = [];
+      try { list = root.querySelectorAll('[data-testid="tweetText"]'); } catch (e) { continue; }
       for (let j = 0; j < list.length; j++) {
         const t = norm(list[j].innerText || list[j].textContent);
-        if (t && visible(list[j])) { node = list[j]; text = t; break; }
+        if (t && visible(list[j])) { node = list[j]; text = t; source = scopes[i][1]; break; }
       }
     }
-    let handle = '';
-    if (node) {
-      const art = node.closest('article') || node.closest('[data-testid="tweet"]');
+    const handleOf = (n) => {
+      const art = n && (n.closest('article') || n.closest('[data-testid="tweet"]'));
       const a = art && art.querySelector('[data-testid="User-Name"] a[href^="/"]');
+      return a ? '@' + String(a.getAttribute('href') || '').replace(/^\//, '').split('/')[0] : '';
+    };
+    let handle = handleOf(node);
+    if (!handle) {
+      const a = document.querySelector('#layers [data-testid="User-Name"] a[href^="/"]');
       if (a) handle = '@' + String(a.getAttribute('href') || '').replace(/^\//, '').split('/')[0];
     }
-    return { text: text || '（未能读取到推文正文）', handle: handle };
+    return { text: text || '（未能读取到推文正文）', handle: handle, source: source || '未找到' };
   }
 
   function ensureFab() {
@@ -361,24 +568,86 @@
     const b = el('button', 'xam-m-fab', 'AI');
     b.id = 'xam-m-fab';
     b.type = 'button';
-    b.title = 'AI 评论（点开可选风格 / 自检）';
+    b.title = 'AI 评论（可拖动 · 点开选风格 / 自检）';
     b.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (suppressClick) return;
+      if (fabMini) { setMini(false); toast('悬浮球已恢复'); return; }
       if (busy) { toast('正在生成，请稍候'); return; }
       if (panelEl) { closePanel(); return; }
       showMainPanel();
     });
+    /* v1.1.0：可拖动 + 位置记忆。移动超过 8px 才算拖动，避免误触发打开面板。 */
+    let drag = null;
+    b.addEventListener('pointerdown', (e) => {
+      try {
+        const r = b.getBoundingClientRect();
+        drag = { x: e.clientX, y: e.clientY, left: r.left, top: r.top, moved: false };
+        b.setPointerCapture(e.pointerId);
+      } catch (err) { drag = null; }
+    });
+    b.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x;
+      const dy = e.clientY - drag.y;
+      if (!drag.moved && Math.abs(dx) + Math.abs(dy) > 8) { drag.moved = true; dragging = true; b.classList.add('xam-m-dragging'); }
+      if (!drag.moved) return;
+      b.style.left = clamp(drag.left + dx, 4, Math.max(4, (window.innerWidth || 360) - 56)) + 'px';
+      b.style.top = clamp(drag.top + dy, 4, Math.max(4, (window.innerHeight || 640) - 56)) + 'px';
+      b.style.right = 'auto';
+      b.style.bottom = 'auto';
+    });
+    const endDrag = () => {
+      if (!drag) return;
+      const moved = drag.moved;
+      drag = null;
+      b.classList.remove('xam-m-dragging');
+      if (!moved) return;
+      dragging = false;
+      suppressClick = true;
+      setTimeout(() => { suppressClick = false; }, 350);
+      fabPos = { left: parseFloat(b.style.left) || 0, top: parseFloat(b.style.top) || 0, mini: fabMini };
+      savePos();
+    };
+    b.addEventListener('pointerup', endDrag);
+    b.addEventListener('pointercancel', endDrag);
     (document.body || document.documentElement).appendChild(b);
     return b;
   }
 
+  function savePos() {
+    put(POS_KEY, Object.assign({}, fabPos || {}, { mini: fabMini }));
+  }
+
+  function setMini(v) {
+    fabMini = !!v;
+    applyMini();
+    savePos();
+  }
+
+  function applyMini() {
+    const fab = document.getElementById('xam-m-fab');
+    if (fab) fab.classList.toggle('xam-m-mini', fabMini);
+  }
+
   function updateFabPos() {
     const fab = document.getElementById('xam-m-fab');
-    if (!fab) return;
+    if (!fab || dragging) return;
     try {
       const vv = window.visualViewport;
-      fab.style.bottom = fabBottom(window.innerHeight, vv && vv.height, vv && vv.offsetTop) + 'px';
+      if (fabPos && isFinite(fabPos.left) && isFinite(fabPos.top)) {
+        const maxTop = Math.max(8, (vv ? vv.height + (vv.offsetTop || 0) : (window.innerHeight || 640)) - 60);
+        fab.style.left = clamp(fabPos.left, 4, Math.max(4, (window.innerWidth || 360) - 56)) + 'px';
+        fab.style.top = clamp(fabPos.top, 4, maxTop) + 'px';
+        fab.style.right = 'auto';
+        fab.style.bottom = 'auto';
+      } else {
+        fab.style.left = 'auto';
+        fab.style.top = 'auto';
+        fab.style.right = '16px';
+        fab.style.bottom = fabBottom(window.innerHeight, vv && vv.height, vv && vv.offsetTop) + 'px';
+      }
     } catch (e) { /* ignore */ }
   }
 
@@ -390,6 +659,7 @@
     fab.classList.toggle('xam-m-ready', hasEditor);
     fab.classList.toggle('xam-m-idle', !hasEditor);
     fab.classList.toggle('xam-m-busy', busy);
+    applyMini();
     updateFabPos();
   }
 
@@ -428,26 +698,63 @@
     return b;
   }
 
+  function field(label, type, value, placeholder) {
+    const f = el('div', 'xam-m-field');
+    f.appendChild(el('label', 'xam-m-label', label));
+    const inp = el('input', 'xam-m-input');
+    inp.type = type;
+    inp.value = value == null ? '' : value;
+    inp.placeholder = placeholder || '';
+    inp.setAttribute('autocomplete', 'off');
+    inp.setAttribute('spellcheck', 'false');
+    f.appendChild(inp);
+    return { wrap: f, input: inp };
+  }
+
+  function codeBox(rows, text) {
+    const ta = el('textarea', 'xam-m-card xam-m-code');
+    ta.rows = rows;
+    ta.value = text;
+    ta.readOnly = true;
+    ta.setAttribute('spellcheck', 'false');
+    return ta;
+  }
+
   function showMainPanel() {
     const p = openPanel('AI 评论草稿');
-    p.appendChild(el('div', 'xam-m-sub', '选风格生成草稿 · 自动填入回复框 · 失败自动给可复制卡片'));
+    p.appendChild(el('div', 'xam-m-sub', '选风格生成草稿 · 自动填入回复框 · 失败自动给可编辑卡片'));
+    const ctx = pickContext();
+    p.appendChild(el('div', 'xam-m-card xam-m-ctx', contextSummary(ctx)));
+    const ctxRow = el('div', 'xam-m-row');
+    ctxRow.appendChild(mkBtn('↻ 重新读取', 'xam-m-ghost', showMainPanel));
+    ctxRow.appendChild(mkBtn(manualCtx ? '✎ 改推文（手动中）' : '✎ 手动指定推文', 'xam-m-ghost', showContextEditor));
+    p.appendChild(ctxRow);
+
     if (!cfg.key) {
       const b = mkBtn('⚙ 先设置 AI 接口', 'xam-m-primary', showSettings);
       b.style.width = '100%';
       p.appendChild(b);
-      p.appendChild(el('div', 'xam-m-note', '还没填 API Key。点上面按钮填接口地址 / Key / 模型；Key 只存在这台设备的浏览器里，不上传。'));
-      const drow = el('div', 'xam-m-row');
-      drow.appendChild(mkBtn('🔍 自检 / 排错', 'xam-m-ghost', showDiag));
-      drow.appendChild(mkBtn('❓ 帮助', 'xam-m-ghost', showHelp));
-      p.appendChild(drow);
+      p.appendChild(el('div', 'xam-m-note', '还没填 API Key / 代理令牌。推荐先部署自建代理：真 Key 放云端，手机只存令牌。点「🛡 自建代理」可一键复制部署代码。'));
+      const quick = el('div', 'xam-m-row');
+      quick.appendChild(mkBtn('🛡 自建代理', 'xam-m-ghost', showProxyHelp));
+      quick.appendChild(mkBtn('🔍 自检 / 排错', 'xam-m-ghost', showDiag));
+      p.appendChild(quick);
+      // 新手机往往还没 Key，此时最需要的就是「导入配置」，不能藏起来
+      const more = el('div', 'xam-m-row');
+      more.appendChild(mkBtn('🧰 工具（导入配置）', 'xam-m-ghost', showTools));
+      more.appendChild(mkBtn('❓ 帮助', 'xam-m-ghost', showHelp));
+      p.appendChild(more);
       return;
     }
     p.appendChild(el('div', 'xam-m-sec', '回复风格'));
     const grid = el('div', 'xam-m-grid');
-    STYLES.forEach((st) => grid.appendChild(mkBtn(st.label, '', () => generate(st, []))));
+    styleList().forEach((st) => grid.appendChild(mkBtn(st.label, '', () => generate(st, []))));
     p.appendChild(grid);
     if (recent.length) {
-      p.appendChild(el('div', 'xam-m-sec', '最近生成'));
+      p.appendChild(el('div', 'xam-m-sec', '最近生成（点条目即复制）'));
+      const list = el('div', 'xam-m-list');
+      recent.slice(-3).reverse().forEach((s) => list.appendChild(mkBtn('📋 ' + shorten(s, 28), '', () => copyText(s))));
+      p.appendChild(list);
       const row = el('div', 'xam-m-row');
       row.appendChild(mkBtn('🔄 换一条', 'xam-m-ghost', () => generate(lastStyle, recent.slice(-3))));
       row.appendChild(mkBtn('📋 复制上一条', 'xam-m-ghost', () => copyText(recent[recent.length - 1])));
@@ -455,11 +762,41 @@
     }
     const tools = el('div', 'xam-m-row');
     tools.appendChild(mkBtn('⚙ 设置', 'xam-m-ghost', showSettings));
-    tools.appendChild(mkBtn('❓ 帮助', 'xam-m-ghost', showHelp));
+    tools.appendChild(mkBtn('🧰 工具', 'xam-m-ghost', showTools));
     p.appendChild(tools);
     const tools2 = el('div', 'xam-m-row');
+    tools2.appendChild(mkBtn('❓ 帮助', 'xam-m-ghost', showHelp));
     tools2.appendChild(mkBtn('🔍 自检 / 排错', 'xam-m-ghost', showDiag));
     p.appendChild(tools2);
+  }
+
+  function showContextEditor() {
+    const p = openPanel('手动指定推文');
+    p.appendChild(el('div', 'xam-m-sub', '自动抓取抓错时用；保存后一直生效，直到点「清除」'));
+    const f = el('div', 'xam-m-field');
+    f.appendChild(el('label', 'xam-m-label', '推文正文'));
+    const ta = el('textarea', 'xam-m-card xam-m-edit');
+    ta.rows = 4;
+    ta.value = (manualCtx && manualCtx.text) || '';
+    ta.placeholder = '粘贴被回复那条推文的正文';
+    f.appendChild(ta);
+    p.appendChild(f);
+    const h = field('作者（可留空）', 'text', (manualCtx && manualCtx.handle) || '', '@alice');
+    p.appendChild(h.wrap);
+    const row = el('div', 'xam-m-row');
+    row.appendChild(mkBtn('保存', 'xam-m-primary', () => {
+      manualCtx = { text: String(ta.value || '').trim(), handle: String(h.input.value || '').trim() };
+      put(CTX_KEY, manualCtx);
+      toast('已保存手动推文');
+      showMainPanel();
+    }));
+    row.appendChild(mkBtn('清除手动指定', 'xam-m-ghost', () => {
+      manualCtx = null;
+      put(CTX_KEY, null);
+      toast('已恢复自动读取');
+      showMainPanel();
+    }));
+    p.appendChild(row);
   }
 
   function showDiag() {
@@ -467,6 +804,7 @@
     p.appendChild(el('div', 'xam-m-sub', '版本 ' + VERSION + ' · 逐项确认扩展到底有没有跑起来'));
     const box = el('div', 'xam-m-card xam-m-diag');
     p.appendChild(box);
+    const picked = pickContext();
     const d = {
       injected: true,
       href: location.href,
@@ -478,7 +816,12 @@
       storageOk: storageOk,
       storageText: storageText,
       pingOk: false,
-      pingText: '正在检测…'
+      pingText: '正在检测…',
+      extra: [
+        ['接口模式', !isKnownHost(cfg.base), proxyModeLabel(cfg.base) + '（' + maskKey(cfg.key) + '）'],
+        ['推文上下文', !!(picked.text && picked.text.indexOf('未能读取') < 0), shorten(picked.text, 40) + ' · ' + picked.source],
+        ['历史 / 悬浮球', true, '历史 ' + recent.length + ' 条 · 球' + (fabMini ? '已缩小' : '正常')]
+      ]
     };
     const render = () => { box.textContent = diagText(d); };
     render();
@@ -492,7 +835,7 @@
       '② 管理扩展 → 本扩展右侧 ⋮ → 网站访问 / 站点权限，允许 x.com 或设为「所有网站」；\n' +
       '③ 完全关掉这个标签页，重新打开 x.com（装完扩展必须刷新页面）；\n' +
       '④ 仍不行就装「注入探针」包，在任何网页顶部看到绿色横幅即代表浏览器允许注入。\n' +
-      '灰色球＝当前没检测到回复框，仍可点开填 Key 和自检。';
+      '灰色球＝当前没检测到回复框，仍可点开填 Key 和自检。球可拖动，缩小后点一下恢复。';
     p.appendChild(note);
     const row = el('div', 'xam-m-row');
     row.appendChild(mkBtn('↻ 重新检测', 'xam-m-ghost', showDiag));
@@ -510,13 +853,14 @@
   function showHelp() {
     const p = openPanel('使用说明');
     const n = el('div', 'xam-m-note');
-    n.textContent = '1. 右下角 AI 球常驻：蓝色＝已检测到回复框，灰色＝暂未检测到（仍可点开设置）。\n' +
-      '2. 先点开推文的「回复」，并点一下「发布你的回复」让光标出现，再点球 → ⚙ 设置填 Key。\n' +
-      '3. 选风格生成 → 自动填入会依次尝试粘贴 / 插入文本 / 原生赋值，成功后请确认文字仍在再点发送。\n' +
-      '4. 全部方式都失败时，草稿会显示在卡片里，点「复制草稿」后长按回复框粘贴。\n' +
-      '5. 建议开「桌面站点」，DOM 更接近电脑版，自动填入成功率更高。\n' +
-      '6. 接口地址可填自建代理，Key 就不必留在手机上；本扩展不上传任何数据。\n' +
-      '7. 球没出现 / 填不进去：点「🔍 自检」，把七项结果和「候选 DOM」一起截图发我。';
+    n.textContent = '1. 右下角 AI 球常驻、可拖动：蓝色＝已检测到回复框，灰色＝暂未检测到（仍可点开设置）。\n' +
+      '2. 先点开推文的「回复」，并点一下「发布你的回复」让光标出现，再点球 → ⚙ 设置填 Key 或代理令牌。\n' +
+      '3. 主面板顶部会显示「正在回复 @谁 · 正文前 40 字」；抓错就点「✎ 手动指定推文」自己粘正文。\n' +
+      '4. 选风格生成 → 自动填入会依次尝试粘贴 / 插入文本 / 原生赋值，成功后请确认文字仍在再点发送。\n' +
+      '5. 全部方式都失败时，草稿卡片可直接改字，点「复制草稿」后长按回复框粘贴；换一条若无法清空会自动复制新草稿。\n' +
+      '6. 🛡 自建代理：真 Key 放云端，手机只存令牌；配置可从「🧰 工具」导出 / 导入，默认不含 Key。\n' +
+      '7. 建议开「桌面站点」，DOM 更接近电脑版，自动填入成功率更高。本扩展不上传任何数据。\n' +
+      '8. 球没出现 / 填不进去：点「🔍 自检」，把各项结果和「候选 DOM」一起截图发我。';
     p.appendChild(n);
     const row = el('div', 'xam-m-row');
     row.appendChild(mkBtn('🔍 自检', 'xam-m-ghost', showDiag));
@@ -526,31 +870,24 @@
 
   function showSettings() {
     const p = openPanel('AI 接口设置');
-    p.appendChild(el('div', 'xam-m-sub', 'OpenAI 兼容接口 · 可填自建代理地址'));
-    const mkField = (label, key, type, placeholder) => {
-      const f = el('div', 'xam-m-field');
-      f.appendChild(el('label', 'xam-m-label', label));
-      const inp = el('input', 'xam-m-input');
-      inp.type = type;
-      inp.value = cfg[key] || '';
-      inp.placeholder = placeholder || '';
-      inp.setAttribute('autocomplete', 'off');
-      inp.setAttribute('spellcheck', 'false');
-      f.appendChild(inp);
-      p.appendChild(f);
-      return inp;
-    };
-    const baseI = mkField('接口地址', 'base', 'text', 'https://api.deepseek.com');
-    const keyI = mkField('API Key / 代理令牌', 'key', 'password', 'sk-...');
-    const modelI = mkField('模型名', 'model', 'text', 'deepseek-flash');
-    const notesI = mkField('说话风格备注（可留空）', 'notes', 'text', '口语化、少用 emoji');
+    p.appendChild(el('div', 'xam-m-sub', 'OpenAI 兼容接口 · 推荐自建代理，真 Key 不落手机'));
+    const baseF = field('接口地址', 'text', cfg.base, 'https://api.deepseek.com 或自建代理地址');
+    const keyF = field('API Key / 代理令牌', 'password', cfg.key, 'sk-... 或 PROXY_TOKEN');
+    const modelF = field('模型名', 'text', cfg.model, 'deepseek-flash');
+    const notesF = field('说话风格备注（可留空）', 'text', cfg.notes, '口语化、少用 emoji');
+    [baseF, keyF, modelF, notesF].forEach((f) => p.appendChild(f.wrap));
+    const mode = el('div', 'xam-m-status', '');
+    p.appendChild(mode);
+    const updateMode = () => { mode.textContent = '当前：' + proxyModeLabel(norm(baseF.input.value) || DEFAULT_BASE); };
+    baseF.input.addEventListener('input', updateMode);
+    updateMode();
     const status = el('div', 'xam-m-status', '');
     p.appendChild(status);
     const readForm = () => ({
-      base: norm(baseI.value) || DEFAULT_BASE,
-      key: String(keyI.value || '').trim(),
-      model: String(modelI.value || '').trim() || DEFAULT_MODEL,
-      notes: String(notesI.value || '').trim()
+      base: norm(baseF.input.value) || DEFAULT_BASE,
+      key: String(keyF.input.value || '').trim(),
+      model: String(modelF.input.value || '').trim() || DEFAULT_MODEL,
+      notes: String(notesF.input.value || '').trim()
     });
     const row = el('div', 'xam-m-row');
     row.appendChild(mkBtn('测试连接', 'xam-m-ghost', () => {
@@ -568,20 +905,221 @@
       try {
         chrome.storage.local.set({ [CFG_KEY]: f }, () => {
           if (!isKnownHost(f.base)) send('xam_m_ai_host', { base: f.base }, () => {});
-          status.textContent = f.key ? '已保存 ✓' : '已保存，但没有填 Key';
+          status.textContent = f.key ? '已保存 ✓' : '已保存，但没有填 Key / 令牌';
           setTimeout(showMainPanel, 500);
         });
       } catch (e) { status.textContent = '保存失败：' + e.message; }
     }));
     p.appendChild(row);
+    const row2 = el('div', 'xam-m-row');
+    row2.appendChild(mkBtn('🛡 自建代理代码', 'xam-m-ghost', showProxyHelp));
+    row2.appendChild(mkBtn('🧰 工具', 'xam-m-ghost', showTools));
+    p.appendChild(row2);
+    const row3 = el('div', 'xam-m-row');
+    row3.appendChild(mkBtn('返回', 'xam-m-ghost', showMainPanel));
+    p.appendChild(row3);
     const note = el('div', 'xam-m-note');
-    note.textContent = 'Key 只保存在本机浏览器（chrome.storage.local），不经过任何第三方。若使用第三方浏览器，建议把接口地址指向自己的云端代理，手机只存代理令牌。自定义域名首次使用会申请一次权限。';
+    note.textContent = '直连模式：真 Key 明文存在这台设备的浏览器里（chrome.storage.local），第三方闭源浏览器能同时接触你的 X 登录态和它。' +
+      '推荐点「🛡 自建代理代码」部署一个 Cloudflare Worker：真 Key 放云端 Secrets，手机只存令牌。自定义域名首次使用会申请一次权限。';
     p.appendChild(note);
   }
 
-  function showGenerating(label) {
+  function showProxyHelp() {
+    const p = openPanel('🛡 自建代理（推荐）');
+    p.appendChild(el('div', 'xam-m-sub', '真 Key 放云端 Secrets，手机只存令牌'));
+    const n = el('div', 'xam-m-note');
+    n.textContent = '部署 4 步：\n' +
+      '1. Cloudflare 控制台 → Workers 和 Pages → 创建 Worker，把下面代码整段粘进去并部署。\n' +
+      '2. Worker「设置 → 变量和机密」加两个 Secret：UPSTREAM_KEY＝真实 DeepSeek Key；PROXY_TOKEN＝自己编的长随机令牌。\n' +
+      '3. 本扩展设置里「接口地址」填 https://<你的worker>.workers.dev，「API Key / 代理令牌」只填 PROXY_TOKEN。\n' +
+      '4. 点「测试连接」通过后保存。真 Key 从此不落手机。\n\n' +
+      '代码做了令牌校验、路径白名单、请求体大小限制，并剥掉浏览器带来的 Cookie / Origin，避免被当成免费通用代理。';
+    p.appendChild(n);
+    const ta = codeBox(9, '正在读取代理代码…');
+    ta.readOnly = true;
+    p.appendChild(ta);
+    const row = el('div', 'xam-m-row');
+    row.appendChild(mkBtn('📋 复制代理代码', 'xam-m-primary', () => {
+      if (ta.value && ta.value.indexOf('正在读取') < 0) copyText(ta.value);
+      else toast('代码尚未读取成功');
+    }));
+    row.appendChild(mkBtn('返回设置', 'xam-m-ghost', showSettings));
+    p.appendChild(row);
+    try {
+      fetch(chrome.runtime.getURL(PROXY_FILE))
+        .then((r) => r.text())
+        .then((t) => { ta.value = t; })
+        .catch(() => { ta.value = '读取失败：请在电脑上打开仓库 mobile-ai/proxy/worker.js 复制全文。'; });
+    } catch (e) {
+      ta.value = '读取失败：' + e.message + '；请在电脑上打开 mobile-ai/proxy/worker.js。';
+    }
+  }
+
+  function showTools() {
+    const p = openPanel('🧰 工具');
+    p.appendChild(el('div', 'xam-m-sub', '配置迁移 / 风格 / 界面 / 本机数据'));
+    const r1 = el('div', 'xam-m-row');
+    r1.appendChild(mkBtn('🎨 风格与字数', 'xam-m-ghost', showStyleSettings));
+    r1.appendChild(mkBtn('🎯 悬浮球', 'xam-m-ghost', showFabSettings));
+    p.appendChild(r1);
+    const r2 = el('div', 'xam-m-row');
+    r2.appendChild(mkBtn('📤 导出配置', 'xam-m-ghost', showExport));
+    r2.appendChild(mkBtn('📥 导入配置', 'xam-m-ghost', showImport));
+    p.appendChild(r2);
+    const r3 = el('div', 'xam-m-row');
+    r3.appendChild(mkBtn('🗑 清空历史', 'xam-m-ghost', () => {
+      recent = [];
+      saveHistory();
+      toast('已清空本机生成历史');
+      showMainPanel();
+    }));
+    r3.appendChild(mkBtn('返回', 'xam-m-ghost', showMainPanel));
+    p.appendChild(r3);
+    p.appendChild(el('div', 'xam-m-note', '所有数据只存在这台设备的浏览器里。导出的配置文本默认不含 Key，可安全地在设备间传递；需要连 Key 一起迁移时再勾选「包含 Key」。'));
+  }
+
+  function showStyleSettings() {
+    const p = openPanel('🎨 风格与字数');
+    p.appendChild(el('div', 'xam-m-sub', '改提示词与字数上限；0 或留空＝不限制'));
+    const items = [];
+    styleList().forEach((st) => {
+      const f = el('div', 'xam-m-field');
+      f.appendChild(el('label', 'xam-m-label', st.label));
+      const pr = el('textarea', 'xam-m-card xam-m-edit');
+      pr.rows = 2;
+      pr.value = st.prompt;
+      f.appendChild(pr);
+      const lim = field('字数上限（0＝不限）', 'number', st.maxChars || 0, '0');
+      lim.input.min = '0';
+      lim.input.max = '200';
+      f.appendChild(lim.wrap);
+      p.appendChild(f);
+      items.push({ label: st.label, pr: pr, lim: lim.input });
+    });
+    const status = el('div', 'xam-m-status', '');
+    p.appendChild(status);
+    const row = el('div', 'xam-m-row');
+    row.appendChild(mkBtn('保存', 'xam-m-primary', () => {
+      const custom = {};
+      items.forEach((it) => {
+        custom[it.label] = {
+          prompt: String(it.pr.value || '').trim(),
+          maxChars: normalizeLimit(it.lim.value)
+        };
+      });
+      stylesCustom = custom;
+      put(STYLES_KEY, custom);
+      status.textContent = '已保存 ✓';
+      setTimeout(showMainPanel, 400);
+    }));
+    row.appendChild(mkBtn('恢复默认', 'xam-m-ghost', () => {
+      stylesCustom = {};
+      put(STYLES_KEY, {});
+      toast('已恢复默认风格');
+      showStyleSettings();
+    }));
+    p.appendChild(row);
+    const row2 = el('div', 'xam-m-row');
+    row2.appendChild(mkBtn('返回', 'xam-m-ghost', showTools));
+    p.appendChild(row2);
+  }
+
+  function showFabSettings() {
+    const p = openPanel('🎯 悬浮球');
+    p.appendChild(el('div', 'xam-m-sub', '拖动定位 · 缩小避让 · 位置自动记住'));
+    const row = el('div', 'xam-m-row');
+    row.appendChild(mkBtn(fabMini ? '恢复完整悬浮球' : '缩成小圆点', 'xam-m-primary', () => {
+      setMini(!fabMini);
+      showFabSettings();
+    }));
+    row.appendChild(mkBtn('↺ 复位位置', 'xam-m-ghost', () => {
+      fabPos = null;
+      savePos();
+      updateFabPos();
+      toast('已复位到右下角');
+      showFabSettings();
+    }));
+    p.appendChild(row);
+    const st = el('div', 'xam-m-status', fabPos && isFinite(fabPos.top)
+      ? ('当前自定义位置：left ' + Math.round(fabPos.left) + ' / top ' + Math.round(fabPos.top))
+      : '当前：跟随右下角，软键盘弹出时自动抬高');
+    p.appendChild(st);
+    p.appendChild(el('div', 'xam-m-note', '按住球拖动即可换位置；缩小后只剩一个半透明小点，点一下恢复完整大小，不会把入口弄丢。'));
+    const row2 = el('div', 'xam-m-row');
+    row2.appendChild(mkBtn('返回', 'xam-m-ghost', showTools));
+    p.appendChild(row2);
+  }
+
+  function showExport() {
+    const p = openPanel('📤 导出配置');
+    p.appendChild(el('div', 'xam-m-sub', '默认不含 Key，可安全复制给另一台设备'));
+    const wrap = el('label', 'xam-m-toggle');
+    const chk = el('input');
+    chk.type = 'checkbox';
+    wrap.appendChild(chk);
+    wrap.appendChild(el('span', '', '包含 API Key / 代理令牌（明文，谨慎）'));
+    p.appendChild(wrap);
+    const ta = codeBox(8, '');
+    p.appendChild(ta);
+    const desk = codeBox(4, '');
+    p.appendChild(desk);
+    const draw = () => {
+      const inc = !!chk.checked;
+      ta.value = exportConfig(cfg, stylesCustom, inc);
+      desk.value = desktopFields(cfg, inc);
+    };
+    chk.addEventListener('change', draw);
+    draw();
+    p.appendChild(el('div', 'xam-m-note', '当前 Key：' + maskKey(cfg.key) + '。桌面版 AI 配置字段名与手机端一致：可复制第二框逐项粘贴；也可复制「桌面端一键脚本」，在电脑端扩展设置页按 F12 打开控制台粘贴回车后刷新（可选，不想开控制台就用字段文本）。不含 Key 时桌面端原有 Key 不会被清空。'));
+    const row = el('div', 'xam-m-row');
+    row.appendChild(mkBtn('📋 复制配置文本', 'xam-m-primary', () => copyText(ta.value)));
+    row.appendChild(mkBtn('📋 复制桌面版字段', 'xam-m-ghost', () => copyText(desk.value)));
+    p.appendChild(row);
+    const row2 = el('div', 'xam-m-row');
+    row2.appendChild(mkBtn('📋 桌面端一键脚本', 'xam-m-ghost', () => copyText(desktopSnippet(cfg, !!chk.checked))));
+    row2.appendChild(mkBtn('返回', 'xam-m-ghost', showTools));
+    p.appendChild(row2);
+  }
+
+  function showImport() {
+    const p = openPanel('📥 导入配置');
+    p.appendChild(el('div', 'xam-m-sub', '粘贴「📤 导出配置」生成的文本'));
+    const ta = codeBox(8, '');
+    ta.readOnly = false;
+    ta.placeholder = '{ "_xam": 1, ... }';
+    p.appendChild(ta);
+    const status = el('div', 'xam-m-status', '');
+    p.appendChild(status);
+    const row = el('div', 'xam-m-row');
+    row.appendChild(mkBtn('导入并保存', 'xam-m-primary', () => {
+      let out;
+      try { out = parseConfig(ta.value); }
+      catch (e) { status.textContent = '导入失败：' + e.message; return; }
+      const next = {
+        base: out.base,
+        key: out.hasKey ? out.key : cfg.key,
+        model: out.model,
+        notes: out.notes
+      };
+      cfg = next;
+      stylesCustom = out.styles || {};
+      try {
+        chrome.storage.local.set({ [CFG_KEY]: next, [STYLES_KEY]: stylesCustom }, () => {
+          if (!isKnownHost(next.base)) send('xam_m_ai_host', { base: next.base }, () => {});
+          status.textContent = out.hasKey ? '已导入 ✓（含 Key / 令牌）' : '已导入 ✓（保留本机原有 Key）';
+          setTimeout(showMainPanel, 500);
+        });
+      } catch (e) { status.textContent = '保存失败：' + e.message; }
+    }));
+    row.appendChild(mkBtn('返回', 'xam-m-ghost', showTools));
+    p.appendChild(row);
+    p.appendChild(el('div', 'xam-m-note', '导入会覆盖接口地址、模型、风格备注与自定义风格。配置文本里没有 Key 时，本机现有 Key 会保留不变。'));
+  }
+
+  function showGenerating(label, ctx) {
     const p = openPanel('正在生成');
     p.appendChild(el('div', 'xam-m-sub', '风格：' + label));
+    p.appendChild(el('div', 'xam-m-card xam-m-ctx', contextSummary(ctx)));
     p.appendChild(el('div', 'xam-m-status', '请求 AI 中…（网络慢时最多约 30 秒）'));
   }
 
@@ -596,22 +1134,32 @@
   }
 
   function showDraft(text, hint, filled) {
-    const p = openPanel(filled ? '草稿已填入' : '草稿（可复制）');
+    const p = openPanel(filled ? '草稿已填入' : '草稿（可编辑 / 可复制）');
     p.appendChild(el('div', 'xam-m-sub', hint));
-    p.appendChild(el('div', 'xam-m-card', text));
+    const ta = el('textarea', 'xam-m-card xam-m-edit');
+    ta.rows = 3;
+    ta.value = text;
+    ta.setAttribute('aria-label', '草稿内容，可直接修改');
+    p.appendChild(ta);
+    ta.addEventListener('change', () => {
+      const v = norm(ta.value);
+      if (v && recent.length) { recent[recent.length - 1] = v; saveHistory(); }
+    });
+    const cur = () => String(ta.value || '').trim() || text;
     const row = el('div', 'xam-m-row');
-    row.appendChild(mkBtn('📋 复制草稿', 'xam-m-primary', () => copyText(text)));
+    row.appendChild(mkBtn('📋 复制草稿', 'xam-m-primary', () => copyText(cur())));
     row.appendChild(mkBtn('🔄 换一条', 'xam-m-ghost', () => generate(lastStyle, recent.slice(-3))));
     p.appendChild(row);
     const row2 = el('div', 'xam-m-row');
-    row2.appendChild(mkBtn('↻ 重试填入', 'xam-m-ghost', () => insertDraft(text, (ok, why) => {
+    row2.appendChild(mkBtn('↻ 重试填入', 'xam-m-ghost', () => insertDraft(cur(), (ok, why) => {
       toast(ok ? '已填入回复框' : ('仍无法自动填入：' + (why || '') + '，请复制粘贴'));
     })));
     row2.appendChild(mkBtn('关闭', 'xam-m-ghost', closePanel));
     p.appendChild(row2);
   }
 
-  function copyText(text) {
+  function copyText(text, silent) {
+    const done = () => { if (!silent) toast('已复制，长按回复框粘贴'); };
     const fallback = () => {
       try {
         const ta = el('textarea', 'xam-m-input');
@@ -622,11 +1170,11 @@
         ta.select();
         const ok = document.execCommand('copy');
         ta.remove();
-        toast(ok ? '已复制，长按回复框粘贴' : '复制失败，请长按草稿手动复制');
+        if (ok) done(); else toast('复制失败，请长按草稿手动复制');
       } catch (e) { toast('复制失败，请长按草稿手动复制'); }
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(() => toast('已复制，长按回复框粘贴')).catch(fallback);
+      navigator.clipboard.writeText(text).then(done).catch(fallback);
     } else {
       fallback();
     }
@@ -764,17 +1312,18 @@
 
   function generate(st, avoid) {
     if (busy) return;
-    if (!cfg.key) { showSettings(); toast('请先填 API Key'); return; }
+    if (!cfg.key) { showSettings(); toast('请先填 API Key / 代理令牌'); return; }
     busy = true;
     lastStyle = st;
     syncFab();
-    showGenerating(st.label);
-    const ctx = tweetContext();
+    const ctx = pickContext();
+    showGenerating(st.label, ctx);
     send('xam_m_ai', {
       payload: {
         system: systemPrompt(st, cfg.notes),
         user: userMessage(ctx, avoid),
-        useStyle: true
+        useStyle: true,
+        disableThinking: /deepseek/i.test(String(cfg.model || ''))
       }
     }, (res) => {
       busy = false;
@@ -784,14 +1333,19 @@
       if (st.maxChars) text = fitMaxChars(text, st.maxChars);
       if (!text) { showError({ error: 'AI 返回了空内容' }); return; }
       recent.push(text);
-      if (recent.length > 8) recent.shift();
+      if (recent.length > 20) recent.shift();
+      saveHistory();
       insertDraft(text, (ok, why) => {
         if (ok) {
           showDraft(text, '已填入回复框，请确认文字仍在（受控编辑器偶尔会回滚）后自己点发送', true);
           toast('草稿已填入回复框');
         } else {
-          showDraft(text, '自动填入未完成：' + (why || '浏览器未接受') + '。点「复制草稿」后长按回复框粘贴。', false);
-          toast('已生成草稿，请复制粘贴');
+          const blocked = /已有内容|未覆盖/.test(String(why || ''));
+          // 换一条时清空桥被拦 → 新草稿直接进剪贴板，用户长按粘贴即可替换
+          if (blocked) copyText(text, true);
+          showDraft(text, '自动填入未完成：' + (why || '浏览器未接受') + '。' +
+            (blocked ? '新草稿已自动复制，长按回复框粘贴替换。' : '可直接改字后点「复制草稿」。'), false);
+          toast(blocked ? '新草稿已复制，请粘贴替换' : '已生成草稿，请复制粘贴');
         }
       });
     });
@@ -801,7 +1355,7 @@
   function init() {
     if (booted) return;
     booted = true;
-    loadCfg();
+    loadState();
     syncFab();
     bootBridge();
     updateFabPos();

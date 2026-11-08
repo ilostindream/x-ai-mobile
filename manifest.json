@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "X助手 · 手机 AI 评论",
   "short_name": "AI 评论",
-  "version": "1.0.2",
-  "description": "在手机浏览器里为 X 回复一键生成评论草稿。数据只存本机，接口可指向自建代理。",
+  "version": "1.1.0",
+  "description": "在手机浏览器里为 X 回复一键生成评论草稿。可指向自建代理，真 Key 不落手机；配置、草稿、历史只存本机。",
   "permissions": ["storage"],
   "host_permissions": [
     "https://x.com/*",
@@ -39,7 +39,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["src/inject.js"],
+      "resources": ["src/inject.js", "proxy/worker.js"],
       "matches": [
         "https://x.com/*",
         "https://*.x.com/*",

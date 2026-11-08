@@ -58,9 +58,13 @@ vm.runInContext(pureOf(background, 'background') +
   '\n globalThis.__bg = { normBase, isRetryableStatus, isDeepSeek, buildBody, withStyleNotes, errMessage };', bgCtx);
 const bg = bgCtx.__bg;
 
-const ctCtx = ctxOf({ STYLE_MARK: '【说话风格·最高优先级】' });
+const ctCtx = ctxOf({
+  STYLE_MARK: '【说话风格·最高优先级】',
+  DEFAULT_BASE: 'https://api.deepseek.com',
+  DEFAULT_MODEL: 'deepseek-flash'
+});
 vm.runInContext(pureOf(content, 'content') +
-  '\n globalThis.__ct = { norm, styleNotes, systemPrompt, userMessage, fitMaxChars, aiErrorHint, isKnownHost, fabBottom, matchHost, diagText };', ctCtx);
+  '\n globalThis.__ct = { norm, styleNotes, systemPrompt, userMessage, fitMaxChars, aiErrorHint, isKnownHost, proxyModeLabel, fabBottom, clamp, matchHost, diagText, shorten, contextSummary, normalizeLimit, mergeStyles, maskKey, exportConfig, parseConfig, desktopFields, desktopSnippet };', ctCtx);
 const ct = ctCtx.__ct;
 
 /* ---------------- 1. manifest 与文件清单 ---------------- */
@@ -68,7 +72,7 @@ console.log('\n[1] 扩展结构');
 
 t('manifest 是 root 级 MV3，可直接被移动浏览器导入', () => {
   assert.strictEqual(manifest.manifest_version, 3);
-  assert.strictEqual(manifest.version, '1.0.2');
+  assert.ok(/^\d+\.\d+\.\d+$/.test(manifest.version), '版本必须是语义化三段，且下面按 manifest 动态校验');
   assert.ok(!manifest.options_page, '不应依赖设置页入口');
   assert.ok(!manifest.action, '不应依赖工具栏弹窗');
   assert.strictEqual(manifest.background.service_worker, 'src/background.js');
@@ -90,13 +94,13 @@ t('v1.0.1 单条 ISOLATED content_script：不再声明 world:MAIN', () => {
     .forEach((p) => assert.ok(manifest.host_permissions.indexOf(p) >= 0, '缺站点权限：' + p));
   const war = manifest.web_accessible_resources;
   assert.ok(Array.isArray(war) && war.length === 1);
-  assert.deepStrictEqual(war[0].resources, ['src/inject.js']);
+  assert.deepStrictEqual(war[0].resources, ['src/inject.js', 'proxy/worker.js']);
   assert.ok(war[0].matches.indexOf('https://x.com/*') >= 0);
 });
 
 t('manifest 引用的文件与图标全部存在', () => {
   const files = [manifest.background.service_worker, 'src/inject.js', 'src/content.js', 'src/styles.css',
-    manifest.icons['16'], manifest.icons['48'], manifest.icons['128']];
+    'proxy/worker.js', manifest.icons['16'], manifest.icons['48'], manifest.icons['128']];
   files.forEach((f) => assert.ok(fs.existsSync(path.join(root, f)), '缺文件：' + f));
 });
 
@@ -309,6 +313,179 @@ t('自检面板输出候选 DOM 清单，便于截图定位', () => {
 });
 
 t('三处版本号一致（manifest / 自检 / 后台兜底）', () => {
-  assert.ok(content.indexOf("const VERSION = '1.0.2'") >= 0);
-  assert.ok(background.indexOf("return '1.0.2'") >= 0);
+  assert.ok(content.indexOf("const VERSION = '" + manifest.version + "'") >= 0);
+  assert.ok(background.indexOf("return '" + manifest.version + "'") >= 0);
+});
+
+/* ---------------- 7. v1.1.0 十项优化 ---------------- */
+console.log('\n[7] 隐私 / 准度 / 体验 / 界面 / 分发');
+
+const worker = read('proxy/worker.js');
+const store = fs.existsSync(path.join(root, 'STORE.md')) ? read('STORE.md') : '';
+
+t('自建代理 Worker：令牌校验、路径白名单、体积限制、不转发浏览器凭据', () => {
+  assert.ok(worker.indexOf('PROXY_TOKEN') >= 0 && worker.indexOf('UPSTREAM_KEY') >= 0);
+  assert.ok(worker.indexOf('ALLOWED.test(path)') >= 0, '缺路径白名单');
+  assert.ok(worker.indexOf('chat\\/completions|models') >= 0, '只放行 /chat/completions 与 /models');
+  assert.ok(worker.indexOf('MAX_BODY') >= 0 && worker.indexOf('请求体过大') >= 0);
+  assert.ok(worker.indexOf('const headers = new Headers();') >= 0, '必须重建请求头，不能透传 Cookie / Origin');
+  assert.ok(worker.indexOf("request.headers.get('Cookie')") < 0);
+  assert.ok(worker.indexOf('export default') >= 0);
+});
+
+t('设置页以自建代理为推荐，可一键复制部署代码，自检显示接口模式', () => {
+  assert.ok(content.indexOf('showProxyHelp') >= 0 && content.indexOf('getURL(PROXY_FILE)') >= 0);
+  assert.ok(content.indexOf('推荐自建代理') >= 0 && content.indexOf('🛡 自建代理代码') >= 0);
+  assert.ok(content.indexOf('proxyModeLabel(') >= 0 && content.indexOf("baseF.input.addEventListener('input'") >= 0);
+  assert.ok(content.indexOf('真 Key 放云端') >= 0, '缺隐私动机说明');
+  assert.ok(content.indexOf('extra: [') >= 0 && content.indexOf("['接口模式'") >= 0);
+  assert.ok(ct.proxyModeLabel('https://api.deepseek.com').indexOf('直连') >= 0);
+  assert.ok(ct.proxyModeLabel('https://my-proxy.example.com').indexOf('自建代理') >= 0);
+  assert.ok(ct.maskKey('sk-abcdefgh') === 'sk-****efgh' && ct.maskKey('') === '（未设置）');
+});
+
+t('推文上下文优先锁定回复弹层里的原推，并支持手动覆盖', () => {
+  assert.ok(content.indexOf('function pickContext') >= 0);
+  assert.ok(content.indexOf('[role="dialog"]') >= 0 && content.indexOf("'#layers'") >= 0);
+  assert.ok(content.indexOf("ed.closest('article')") >= 0, '要按回复框所在卡片收窄');
+  assert.ok(content.indexOf('页面兜底') >= 0, '必须有全局兜底');
+  assert.ok(content.indexOf('手动指定') >= 0 && content.indexOf('put(CTX_KEY, manualCtx)') >= 0);
+  assert.ok(content.indexOf('contextSummary(ctx)') >= 0 && content.indexOf("['推文上下文'") >= 0);
+  assert.strictEqual(ct.shorten('abcdefg', 3), 'abc…');
+  assert.strictEqual(ct.shorten('abc', 40), 'abc');
+  const s = ct.contextSummary({ handle: '@alice', text: '今天天气真好', source: '回复弹层' });
+  assert.ok(s.indexOf('正在回复 @alice：今天天气真好') >= 0 && s.indexOf('回复弹层') >= 0);
+});
+
+t('自检文本支持附加行，旧七项不受影响', () => {
+  const s = ct.diagText({
+    injected: true, href: 'https://x.com/i/status/1', hostMatch: true,
+    editor: true, editorCount: 1, bridgeOk: true, bridgeText: '已注入',
+    storageOk: true, storageText: '读写正常', pingOk: true, pingText: '后台正常',
+    extra: [['接口模式', true, '自建代理']]
+  });
+  assert.ok(s.indexOf('✅ 后台通信') >= 0 && s.indexOf('✅ 接口模式：自建代理') >= 0);
+});
+
+t('草稿可编辑，复制 / 重试 / 换一条都取改后文本', () => {
+  assert.ok(content.indexOf('xam-m-card xam-m-edit') >= 0);
+  assert.ok(content.indexOf("ta.addEventListener('change'") >= 0, '编辑后要同步历史');
+  assert.ok(content.indexOf('copyText(cur())') >= 0 && content.indexOf('insertDraft(cur()') >= 0);
+  assert.ok(content.indexOf("if (v && recent.length)") >= 0);
+});
+
+t('换一条清空桥失败自动复制新草稿，不叠加旧内容', () => {
+  assert.ok(content.indexOf('const blocked = /已有内容|未覆盖/') >= 0);
+  assert.ok(content.indexOf('copyText(text, true)') >= 0, '静默自动复制');
+  assert.ok(content.indexOf('新草稿已自动复制') >= 0);
+  assert.ok(content.indexOf('已停手避免叠加') >= 0, '防叠加铁律不能丢');
+});
+
+t('生成历史持久化到 storage，可一键清空', () => {
+  assert.ok(content.indexOf("const HIST_KEY = 'xam_mobile_ai_hist_v1'") >= 0);
+  assert.ok(content.indexOf('saveHistory()') >= 0 && content.indexOf('recent.slice(-20)') >= 0);
+  assert.ok(content.indexOf('清空历史') >= 0);
+  assert.ok(content.indexOf('recent.slice(-3).reverse()') >= 0, '最近 3 条要并列可点');
+});
+
+t('后台被回收时只对连接级错误静默重试一次', () => {
+  assert.ok(content.indexOf('静默重试') >= 0);
+  assert.ok(content.indexOf("n >= 1 || type === 'xam_m_ping'") >= 0, 'ping 不该被拖慢');
+  assert.ok(content.indexOf('setTimeout(() => send(type, data, cb, n + 1), 450)') >= 0);
+  assert.ok(content.indexOf('后台无响应|接收端不存在') >= 0, '只匹配连接级错误');
+});
+
+t('悬浮球可拖动、可缩成小点、位置与软键盘避让并存', () => {
+  ['pointerdown', 'pointermove', 'pointerup'].forEach((ev) =>
+    assert.ok(content.indexOf("addEventListener('" + ev + "'") >= 0, '缺 ' + ev));
+  assert.ok(content.indexOf('setPointerCapture') >= 0 && content.indexOf('suppressClick') >= 0);
+  assert.ok(content.indexOf("const POS_KEY") >= 0 && content.indexOf('savePos()') >= 0);
+  assert.ok(content.indexOf('xam-m-mini') >= 0 && styles.indexOf('.xam-m-fab.xam-m-mini') >= 0);
+  assert.ok(content.indexOf('maxTop') >= 0, '自定义位置仍要躲软键盘');
+  assert.strictEqual(ct.clamp(50, 4, 20), 20);
+  assert.strictEqual(ct.clamp(-5, 4, 20), 4);
+  assert.strictEqual(ct.clamp('abc', 4, 20), 4);
+});
+
+t('自定义风格与字数上限可改、可恢复默认', () => {
+  assert.ok(content.indexOf("const STYLES_KEY") >= 0 && content.indexOf('showStyleSettings') >= 0);
+  assert.ok(content.indexOf('styleList()') >= 0 && content.indexOf('恢复默认') >= 0);
+  assert.ok(content.indexOf('normalizeLimit(it.lim.value)') >= 0);
+  assert.strictEqual(ct.normalizeLimit(0), 0);
+  assert.strictEqual(ct.normalizeLimit('-3'), 0);
+  assert.strictEqual(ct.normalizeLimit('25'), 25);
+  assert.strictEqual(ct.normalizeLimit('999'), 200);
+  const base = [{ label: 'A', prompt: '默认A', maxChars: 14 }, { label: 'B', prompt: '默认B' }];
+  const m = ct.mergeStyles(base, { A: { prompt: '自定义A', maxChars: 0 }, B: { prompt: '', maxChars: 30 } });
+  assert.strictEqual(m[0].prompt, '自定义A');
+  assert.ok(!('maxChars' in m[0]), '0 表示不限制');
+  assert.strictEqual(m[1].prompt, '默认B', '空提示词要回退默认');
+  assert.strictEqual(m[1].maxChars, 30);
+});
+
+t('配置导出默认不含 Key，导入严格校验且错误信息不泄露凭据', () => {
+  const cfg = { base: 'https://p.example', key: 'sk-secret', model: 'm', notes: 'n' };
+  const s = ct.exportConfig(cfg, { A: { prompt: 'p', maxChars: 12 } }, false);
+  assert.ok(s.indexOf('sk-secret') < 0, '默认导出绝不能带 Key');
+  assert.ok(s.indexOf('"_xam": 1') >= 0);
+  const out = ct.parseConfig(s);
+  assert.strictEqual(out.hasKey, false);
+  assert.strictEqual(out.base, 'https://p.example');
+  assert.strictEqual(out.styles.A.maxChars, 12);
+  assert.ok(ct.parseConfig(ct.exportConfig(cfg, {}, true)).hasKey, '勾选后应带 Key');
+  assert.throws(() => ct.parseConfig('{}'), /_xam/);
+  assert.throws(() => ct.parseConfig('{bad'), /JSON/);
+  assert.throws(() => ct.parseConfig(JSON.stringify({ _xam: 1, base: 'ftp://x' })), /http/);
+  assert.ok(ct.desktopFields(cfg, false).indexOf('xam_ai_cfg_v1') >= 0);
+  assert.ok(ct.desktopFields(cfg, false).indexOf('sk-secret') < 0);
+  assert.ok(content.indexOf('showExport') >= 0 && content.indexOf('showImport') >= 0);
+  assert.ok(content.indexOf('包含 API Key / 代理令牌') >= 0);
+});
+
+t('Edge 上架材料齐备：文案、逐权限说明、隐私政策、远程代码声明', () => {
+  assert.ok(store, '缺 STORE.md');
+  ['商店文案', '权限逐条说明', '隐私政策正文', '远程代码声明', '提交步骤', '常见拒审点',
+    'optional_host_permissions', 'web_accessible_resources', 'Edge Add-ons', 'x-ai-mobile-v1.1.0.zip']
+    .forEach((k) => assert.ok(store.indexOf(k) >= 0, 'STORE.md 缺：' + k));
+  assert.ok(store.indexOf('不收集、不上传、不共享') >= 0, '缺隐私政策正文');
+});
+
+t('已验证的注入与填入链路未被改动', () => {
+  assert.strictEqual(manifest.content_scripts.length, 1);
+  assert.ok(!('world' in manifest.content_scripts[0]));
+  assert.deepStrictEqual(manifest.content_scripts[0].js, ['src/content.js']);
+  assert.strictEqual(manifest.content_scripts[0].run_at, 'document_idle');
+  assert.ok(content.indexOf('function pasteStrategy') < content.indexOf('function insertTextStrategy'));
+  assert.ok(content.indexOf("'[contenteditable]'") >= 0);
+  assert.ok(inject.indexOf('__lexicalEditor') >= 0);
+});
+
+/* ---------------- 8. 自查补丁 ---------------- */
+console.log('\n[8] 自查补丁');
+
+t('代理模式下仍能关闭 DeepSeek 思考（按模型名判定）', () => {
+  assert.ok(background.indexOf('isDeepSeek(base) || !!p.disableThinking') >= 0);
+  assert.ok(content.indexOf("disableThinking: /deepseek/i.test") >= 0);
+  assert.strictEqual(bg.buildBody('deepseek-flash', 'S', 'U', true).thinking.type, 'disabled');
+});
+
+t('桌面端一键脚本语法正确，默认不带 Key 且保留桌面端原配置', () => {
+  const cfg = { base: 'https://p.example', key: 'sk-secret', model: 'deepseek-flash', notes: 'n' };
+  const s = ct.desktopSnippet(cfg, false);
+  assert.doesNotThrow(() => new Function(s), '生成的代码必须能被解析');
+  assert.ok(s.indexOf('xam_ai_cfg_v1') >= 0 && s.indexOf('Object.assign') >= 0);
+  assert.ok(s.indexOf('sk-secret') < 0);
+  assert.ok(ct.desktopSnippet(cfg, true).indexOf('sk-secret') >= 0);
+  assert.ok(content.indexOf('桌面端一键脚本') >= 0);
+});
+
+t('storage 写入检查 lastError，自检候选 DOM 排除扩展自己的输入框', () => {
+  assert.ok(content.indexOf('chrome.runtime.lastError') >= 0);
+  assert.ok(content.indexOf("filter((n) => !n.closest('.xam-m-panel'))") >= 0,
+    '草稿/设置面板里的 textarea 不能混进候选 DOM 清单');
+});
+
+t('无 Key 时仍能从主面板进入工具页导入配置（新手机场景）', () => {
+  assert.ok(content.indexOf('🧰 工具（导入配置）') >= 0);
+  assert.ok(content.indexOf('还没填 API Key / 代理令牌') >= 0);
 });

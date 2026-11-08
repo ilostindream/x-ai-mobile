@@ -116,7 +116,9 @@ async function callLLM(p) {
   const base = normBase(cfg.base);
   await ensureHost(base);
   const system = withStyleNotes(p.system, cfg.notes, p.useStyle !== false);
-  const body = buildBody(cfg.model, system, p.user, isDeepSeek(base));
+  // 走自建代理时 base 不再是 deepseek.com，靠模型名补上「关闭思考」，
+  // 否则 V4 默认思考会吃光短回复的 token 预算。
+  const body = buildBody(cfg.model, system, p.user, isDeepSeek(base) || !!p.disableThinking);
   let last = null;
   let retried = 0;
   for (let i = 0; i <= RETRY_MAX; i++) {
@@ -161,7 +163,7 @@ async function testConnection(baseIn, key) {
 }
 
 function extensionVersion() {
-  try { return chrome.runtime.getManifest().version; } catch (e) { return '1.0.2'; }
+  try { return chrome.runtime.getManifest().version; } catch (e) { return '1.1.0'; }
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
