@@ -227,7 +227,7 @@ t('悬浮球常驻可见、避开软键盘、不依赖桌面工具栏 DOM', () =
   assert.ok(content.indexOf("classList.toggle('xam-m-show'") < 0, '不得再用 display:none 靠检测才显示');
   assert.ok(content.indexOf('bootBridge') >= 0 && content.indexOf('chrome.runtime.getURL') >= 0, 'MAIN 桥改为动态注入');
   assert.ok(content.indexOf('visualViewport') >= 0 && content.indexOf('updateFabPos') >= 0, '缺软键盘避让');
-  assert.ok(content.indexOf('setInterval(() => { syncFab(); }, 2000)') >= 0, '缺 SPA 守护');
+  assert.ok(content.indexOf('setInterval(() => { syncFab(); scheduleTweetScan(); }, 2000)') >= 0, '缺 SPA 守护（含推文扫描）');
   assert.ok(styles.indexOf('.xam-m-fab') >= 0 && styles.indexOf('min-height: 44px') >= 0);
   assert.ok(styles.indexOf('display: flex; /* v1.0.1') >= 0, '球必须默认可见');
   assert.ok(styles.indexOf('.xam-m-fab.xam-m-ready') >= 0 && styles.indexOf('.xam-m-fab.xam-m-idle') >= 0);
@@ -445,7 +445,7 @@ t('配置导出默认不含 Key，导入严格校验且错误信息不泄露凭�
 t('Edge 上架材料齐备：文案、逐权限说明、隐私政策、远程代码声明', () => {
   assert.ok(store, '缺 STORE.md');
   ['商店文案', '权限逐条说明', '隐私政策正文', '远程代码声明', '提交步骤', '常见拒审点',
-    'optional_host_permissions', 'web_accessible_resources', 'Edge Add-ons', 'x-ai-mobile-v1.1.0.zip']
+    'optional_host_permissions', 'web_accessible_resources', 'Edge Add-ons', 'x-ai-mobile-v1.1.1.zip']
     .forEach((k) => assert.ok(store.indexOf(k) >= 0, 'STORE.md 缺：' + k));
   assert.ok(store.indexOf('不收集、不上传、不共享') >= 0, '缺隐私政策正文');
 });
@@ -458,6 +458,26 @@ t('已验证的注入与填入链路未被改动', () => {
   assert.ok(content.indexOf('function pasteStrategy') < content.indexOf('function insertTextStrategy'));
   assert.ok(content.indexOf("'[contenteditable]'") >= 0);
   assert.ok(inject.indexOf('__lexicalEditor') >= 0);
+});
+
+t('v1.1.1 推文下载按钮：twimg 权限 + DOM 检测 + 内容脚本下载', () => {
+  // 站点权限追加 twimg，供 fetch 原图 / 视频
+  assert.ok(manifest.host_permissions.indexOf('https://*.twimg.com/*') >= 0, 'manifest 缺 twimg 权限');
+  // 核心函数齐全
+  ['scheduleTweetScan', 'dlDecorate', 'dlDownload', 'dlMedia', 'dlHasMedia', 'dlTweetId', 'dlSave', 'dlSanitize']
+    .forEach((fn) => assert.ok(content.indexOf('function ' + fn) >= 0, '缺函数：' + fn));
+  // 不依赖 chrome.downloads（安卓 WebView 系不一定暴露）；twimg 已入 host_permissions
+  assert.ok(content.indexOf('不依赖 chrome.downloads') >= 0, '缺不使用 chrome.downloads 的说明');
+  assert.ok(content.indexOf('a.download = filename') >= 0, '缺 Blob → a[download] 下载链路');
+  // 按钮挂到动作栏、含开关
+  assert.ok(content.indexOf("'xam-m-dl'") >= 0, '缺下载按钮 class');
+  assert.ok(content.indexOf('DL_KEY') >= 0 && content.indexOf('⬇ 推文下载按钮') >= 0, '缺下载开关');
+  // 仅在开启且推文含媒体时挂按钮（虚拟列表复用节点要先清残留）
+  const dec = content.slice(content.indexOf('function dlDecorate'));
+  assert.ok(dec.indexOf('if (!dlEnabled)') >= 0, '缺开关判断');
+  assert.ok(dec.indexOf('if (!dlHasMedia(art))') >= 0, '缺媒体判断');
+  // 图片转原图（name=orig）
+  assert.ok(content.indexOf('name=orig') >= 0, '缺图片原图化');
 });
 
 /* ---------------- 8. 自查补丁 ---------------- */

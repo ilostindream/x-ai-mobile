@@ -190,6 +190,25 @@
   pointer-events: none;
 }
 
+.xam-m-dl {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 34px;
+  margin: 0 2px;
+  padding: 0 6px;
+  border: none;
+  background: transparent;
+  color: #536471;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.xam-m-dl:active { color: #1d9bf0; background: rgba(29, 155, 240, .12); border-radius: 9999px; }
+
 @media (prefers-color-scheme: dark) {
   .xam-m-panel { background: #16181c; color: #e7e9ea; box-shadow: 0 12px 40px rgba(0, 0, 0, .6); }
   .xam-m-sub, .xam-m-sec, .xam-m-label, .xam-m-status { color: #8b98a5; }
@@ -200,4 +219,5 @@
   .xam-m-card.xam-m-err { color: #f09595; }
   .xam-m-card.xam-m-ctx { color: #8b98a5; }
   .xam-m-toast { background: #eff3f4; color: #0f1419; }
+  .xam-m-dl { color: #8b98a5; }
 }

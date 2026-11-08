@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "X助手 · 手机 AI 评论",
   "short_name": "AI 评论",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "在手机浏览器里为 X 回复一键生成评论草稿。可指向自建代理，真 Key 不落手机；配置、草稿、历史只存本机。",
   "permissions": ["storage"],
   "host_permissions": [
@@ -10,6 +10,7 @@
     "https://*.x.com/*",
     "https://twitter.com/*",
     "https://*.twitter.com/*",
+    "https://*.twimg.com/*",
     "https://api.deepseek.com/*",
     "https://api.openai.com/*",
     "https://api.moonshot.cn/*",

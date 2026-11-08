@@ -13,7 +13,8 @@
   const STYLES_KEY = 'xam_mobile_ai_styles_v1';
   const POS_KEY = 'xam_mobile_ai_pos_v1';
   const CTX_KEY = 'xam_mobile_ai_ctx_v1';
-  const VERSION = '1.1.0';
+  const DL_KEY = 'xam_mobile_ai_dl_v1';
+  const VERSION = '1.1.1';
   const BRIDGE_FILE = 'src/inject.js';
   const PROXY_FILE = 'proxy/worker.js';
   const DEFAULT_BASE = 'https://api.deepseek.com';
@@ -292,6 +293,7 @@
   let bridgeOk = false;
   let dragging = false;
   let suppressClick = false;
+  let dlEnabled = true;
 
   function el(tag, cls, text) {
     const n = document.createElement(tag);
@@ -351,7 +353,7 @@
 
   function loadState() {
     try {
-      chrome.storage.local.get([CFG_KEY, HIST_KEY, STYLES_KEY, POS_KEY, CTX_KEY], (res) => {
+      chrome.storage.local.get([CFG_KEY, HIST_KEY, STYLES_KEY, POS_KEY, CTX_KEY, DL_KEY], (res) => {
         const err = chrome.runtime && chrome.runtime.lastError;
         if (err) { storageOk = false; storageText = '读取失败：' + err.message; return; }
         storageOk = true;
@@ -365,6 +367,7 @@
           fabMini = !!d[POS_KEY].mini;
         }
         if (d[CTX_KEY] && typeof d[CTX_KEY] === 'object') manualCtx = d[CTX_KEY];
+        if (typeof d[DL_KEY] === 'boolean') dlEnabled = d[DL_KEY];
         syncFab();
       });
       chrome.storage.onChanged.addListener((ch, area) => {
@@ -379,6 +382,10 @@
           updateFabPos();
         }
         if (ch[CTX_KEY]) manualCtx = ch[CTX_KEY].newValue || null;
+        if (ch[DL_KEY]) {
+          dlEnabled = !!ch[DL_KEY].newValue;
+          scheduleTweetScan();
+        }
       });
     } catch (e) { storageOk = false; storageText = '不支持：' + e.message; }
   }
@@ -975,6 +982,15 @@
     }));
     r3.appendChild(mkBtn('返回', 'xam-m-ghost', showMainPanel));
     p.appendChild(r3);
+    const r4 = el('div', 'xam-m-row');
+    r4.appendChild(mkBtn('⬇ 推文下载按钮：' + (dlEnabled ? '开' : '关'), 'xam-m-ghost', () => {
+      dlEnabled = !dlEnabled;
+      put(DL_KEY, dlEnabled);
+      toast(dlEnabled ? '已开启推文下载按钮' : '已关闭推文下载按钮');
+      showTools();
+    }));
+    r4.appendChild(mkBtn('返回', 'xam-m-ghost', showMainPanel));
+    p.appendChild(r4);
     p.appendChild(el('div', 'xam-m-note', '所有数据只存在这台设备的浏览器里。导出的配置文本默认不含 Key，可安全地在设备间传递；需要连 Key 一起迁移时再勾选「包含 Key」。'));
   }
 
@@ -1351,6 +1367,137 @@
     });
   }
 
+  /* ============ 推文下载按钮（v1.1.1） ============
+   * 在每条带媒体的推文右下角动作栏追加 ⬇，点一下把该推文的图片（原图）/ 视频存到本机。
+   * 媒体检测纯 DOM，不依赖 GraphQL 截获（移动版不做接口截获，见 inject.js 只做清空桥）。
+   * 下载走「内容脚本 fetch 原图 → Blob → 临时 <a download> 触发」，对安卓 WebView 系浏览器最稳，
+   * 不依赖 chrome.downloads（部分安卓 Chromium 不一定暴露该 API）；twimg 已加入 host_permissions。 */
+
+  function dlSanitize(s) {
+    return String(s || '').replace(/[<>:"\\|?*\x00-\x1f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 100);
+  }
+
+  function dlExtOf(u) {
+    const fm = /[?&]format=([a-z0-9]+)/i.exec(u);
+    if (fm) return fm[1].toLowerCase();
+    const pe = /\.([a-z0-9]{3,4})(?:[?#]|$)/i.exec(String(u || '').split('?')[0]);
+    if (pe) return pe[1].toLowerCase();
+    return 'jpg';
+  }
+
+  function dlTweetId(art) {
+    const links = art.querySelectorAll('a[href*="/status/"]');
+    for (let i = 0; i < links.length; i++) {
+      const m = /\/status\/(\d+)/.exec(links[i].getAttribute('href') || '');
+      if (m) return m[1];
+    }
+    return null;
+  }
+
+  function dlHandle(art) {
+    const a = art.querySelector('[data-testid="User-Name"] a[href^="/"]');
+    const h = a ? String(a.getAttribute('href') || '').replace(/^\//, '').split('/')[0] : '';
+    return h || 'unknown';
+  }
+
+  // DOM 媒体：图片转原图（name=orig）；视频优先取 video 元素的直接 mp4 源（流媒体 m3u8 暂不支持）
+  function dlMedia(art) {
+    const images = [];
+    art.querySelectorAll('img[src*="pbs.twimg.com/media"]').forEach((img) => {
+      const raw = img.getAttribute('src') || '';
+      const u = /[?&]name=/.test(raw)
+        ? raw.replace(/name=\w+/, 'name=orig')
+        : raw + (raw.indexOf('?') >= 0 ? '&' : '?') + 'name=orig';
+      images.push(u);
+    });
+    let video = null;
+    const v = art.querySelector('video');
+    if (v) {
+      const src = v.currentSrc || v.getAttribute('src') ||
+        (v.querySelector('source') && (v.querySelector('source').getAttribute('src') || '')) || '';
+      if (/\.mp4($|\?)/i.test(src) || /video\.twimg\.com/.test(src)) video = src;
+    }
+    return { images: images, video: video };
+  }
+
+  function dlHasMedia(art) {
+    return !!art.querySelector('img[src*="pbs.twimg.com/media"]') ||
+      !!art.querySelector('video, [data-testid="videoPlayer"]');
+  }
+
+  function dlFetchBlob(url) {
+    return fetch(url).then((r) => {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.blob();
+    });
+  }
+
+  function dlSave(url, filename) {
+    return dlFetchBlob(url).then((blob) => {
+      const u = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = u;
+      a.download = filename;
+      a.style.display = 'none';
+      document.documentElement.appendChild(a);
+      a.click();
+      setTimeout(() => { try { URL.revokeObjectURL(u); a.remove(); } catch (e) {} }, 5000);
+    });
+  }
+
+  async function dlDownload(art, id) {
+    const h = dlHandle(art);
+    const m = dlMedia(art);
+    const items = [];
+    m.images.forEach((u, i) => items.push({ u: u, name: dlSanitize(h + '_' + id + '_' + (i + 1) + '.' + dlExtOf(u)) }));
+    if (m.video) items.push({ u: m.video, name: dlSanitize(h + '_' + id + '_video.mp4') });
+    if (!items.length) { toast('这条推文没有可下载的图片或视频'); return; }
+    toast('开始下载 ' + items.length + ' 个文件…');
+    let okN = 0, failN = 0;
+    for (let i = 0; i < items.length; i++) {
+      try { await dlSave(items[i].u, items[i].name); okN++; }
+      catch (e) { failN++; }
+    }
+    toast('下载完成：成功 ' + okN + (failN ? ' · 失败 ' + failN + '（视频若为流媒体则暂不支持）' : ''));
+  }
+
+  function dlDecorate(art) {
+    const stale = art.querySelector('.xam-m-dl');
+    if (!dlEnabled) { if (stale) stale.remove(); return; }
+    const id = dlTweetId(art);
+    if (!id) { if (stale) stale.remove(); return; }
+    // 虚拟列表复用节点：无媒体的推文要清掉残留按钮
+    if (!dlHasMedia(art)) { if (stale) stale.remove(); return; }
+    const reply = art.querySelector('[data-testid="reply"]');
+    const group = (reply && reply.closest('div[role="group"]')) || art.querySelector('div[role="group"]');
+    if (!group) return;
+    if (group.querySelector('.xam-m-dl')) return;   // 已存在（节点复用），点按时会重新读取当前 id
+    const btn = el('button', 'xam-m-dl', '⬇');
+    btn.type = 'button';
+    btn.title = '下载这条推文的图片 / 视频';
+    btn.setAttribute('aria-label', '下载这条推文的媒体');
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const cur = dlTweetId(art);
+      if (cur) dlDownload(art, cur);
+    });
+    group.appendChild(btn);
+  }
+
+  let dlScanScheduled = false;
+  function scheduleTweetScan() {
+    if (dlScanScheduled) return;
+    dlScanScheduled = true;
+    setTimeout(() => {
+      dlScanScheduled = false;
+      try {
+        const arts = document.querySelectorAll('article[data-testid="tweet"], article[role="article"]');
+        for (let i = 0; i < arts.length; i++) dlDecorate(arts[i]);
+      } catch (e) { /* ignore */ }
+    }, 350);
+  }
+
   let booted = false;
   function init() {
     if (booted) return;
@@ -1360,7 +1507,7 @@
     bootBridge();
     updateFabPos();
     try {
-      const mo = new MutationObserver(scheduleSync);
+      const mo = new MutationObserver(() => { scheduleSync(); scheduleTweetScan(); });
       mo.observe(document.documentElement, { childList: true, subtree: true });
     } catch (e) { /* ignore */ }
     window.addEventListener('scroll', scheduleSync, { passive: true });
@@ -1372,7 +1519,8 @@
       }
     } catch (e) { /* ignore */ }
     // X 是 SPA，整棵 DOM 可能被换掉；定时把球找回来，状态色也跟得上
-    setInterval(() => { syncFab(); }, 2000);
+    scheduleTweetScan();
+    setInterval(() => { syncFab(); scheduleTweetScan(); }, 2000);
   }
 
   if (document.readyState === 'loading') {

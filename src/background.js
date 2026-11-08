@@ -163,7 +163,7 @@ async function testConnection(baseIn, key) {
 }
 
 function extensionVersion() {
-  try { return chrome.runtime.getManifest().version; } catch (e) { return '1.1.0'; }
+  try { return chrome.runtime.getManifest().version; } catch (e) { return '1.1.1'; }
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
