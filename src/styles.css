@@ -1,0 +1,165 @@
+/* X助手 · 手机 AI 评论 —— 触控优先样式，全部 xam-m- 前缀，避免与 X 页面样式打架 */
+.xam-m-fab,
+.xam-m-mask,
+.xam-m-panel,
+.xam-m-toast { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", Roboto, sans-serif; }
+
+.xam-m-fab {
+  position: fixed;
+  right: 16px;
+  bottom: 88px;
+  z-index: 2147483000;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #1d9bf0;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: .5px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .3);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.xam-m-fab.xam-m-show { display: flex; }
+.xam-m-fab:active { transform: scale(.94); }
+.xam-m-fab.xam-m-busy { background: #8899a6; }
+
+.xam-m-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483100;
+  background: rgba(0, 0, 0, .38);
+}
+
+.xam-m-panel {
+  position: fixed;
+  left: 50%;
+  bottom: 14px;
+  z-index: 2147483200;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: min(420px, calc(100vw - 24px));
+  max-height: 80vh;
+  overflow-y: auto;
+  padding: 16px;
+  border-radius: 16px;
+  background: #fff;
+  color: #0f1419;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, .28);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-tap-highlight-color: transparent;
+}
+.xam-m-panel * { box-sizing: border-box; }
+
+.xam-m-hd { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
+.xam-m-title { font-size: 16px; font-weight: 700; }
+.xam-m-sub { font-size: 12px; color: #8b98a5; margin-bottom: 12px; }
+.xam-m-x {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: #eff3f4;
+  color: #0f1419;
+  font-size: 17px;
+  cursor: pointer;
+}
+.xam-m-sec { margin: 14px 0 8px; font-size: 12px; font-weight: 700; color: #536471; }
+
+.xam-m-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.xam-m-btn {
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid #cfd9de;
+  border-radius: 10px;
+  background: #fff;
+  color: #0f1419;
+  font-size: 14px;
+  font-family: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.xam-m-btn:active { transform: scale(.98); }
+.xam-m-btn.xam-m-primary { background: #1d9bf0; border-color: #1d9bf0; color: #fff; font-weight: 700; }
+.xam-m-btn.xam-m-ghost { background: #f7f9f9; }
+.xam-m-btn:disabled { opacity: .55; cursor: default; }
+.xam-m-row { display: flex; gap: 8px; margin-top: 12px; }
+.xam-m-row > .xam-m-btn { flex: 1; }
+
+.xam-m-field { margin-top: 12px; }
+.xam-m-label { display: block; font-size: 12px; color: #536471; margin-bottom: 5px; }
+.xam-m-input {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid #cfd9de;
+  border-radius: 10px;
+  background: #fff;
+  color: #0f1419;
+  font-size: 16px;
+  font-family: inherit;
+}
+.xam-m-note {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f7f9f9;
+  color: #536471;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.xam-m-card {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid #cfd9de;
+  border-radius: 10px;
+  background: #f7f9f9;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 15px;
+  line-height: 1.6;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.xam-m-card.xam-m-err { color: #a32d2d; font-size: 13px; }
+.xam-m-status { margin-top: 10px; font-size: 13px; min-height: 20px; color: #536471; }
+
+.xam-m-toast {
+  position: fixed;
+  left: 50%;
+  top: 16px;
+  z-index: 2147483400;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 32px);
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: #0f1419;
+  color: #fff;
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: center;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .25);
+  pointer-events: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  .xam-m-panel { background: #16181c; color: #e7e9ea; box-shadow: 0 12px 40px rgba(0, 0, 0, .6); }
+  .xam-m-sub, .xam-m-sec, .xam-m-label, .xam-m-status { color: #8b98a5; }
+  .xam-m-btn { background: #202327; border-color: #38444d; color: #e7e9ea; }
+  .xam-m-btn.xam-m-ghost, .xam-m-x { background: #202327; color: #e7e9ea; }
+  .xam-m-input { background: #202327; border-color: #38444d; color: #e7e9ea; }
+  .xam-m-note, .xam-m-card { background: #202327; border-color: #38444d; color: #e7e9ea; }
+  .xam-m-card.xam-m-err { color: #f09595; }
+  .xam-m-toast { background: #eff3f4; color: #0f1419; }
+}
