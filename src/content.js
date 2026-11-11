@@ -14,7 +14,8 @@
   const POS_KEY = 'xam_mobile_ai_pos_v1';
   const CTX_KEY = 'xam_mobile_ai_ctx_v1';
   const DL_KEY = 'xam_mobile_ai_dl_v1';
-  const VERSION = '1.1.3';
+  const TR_KEY = 'xam_mobile_ai_tr_v1';   // v1.2.0：翻译设置（与 translate.js 共享同一个 key）
+  const VERSION = '1.2.0';
   const BRIDGE_FILE = 'src/inject.js';
   const PROXY_FILE = 'proxy/worker.js';
   const DEFAULT_BASE = 'https://api.deepseek.com';
@@ -294,6 +295,8 @@
   let dragging = false;
   let suppressClick = false;
   let dlEnabled = true;
+  let trCfg = null;                        // v1.2.0：翻译设置镜像（trReplyBtn 等开关）
+  let a2eRunning = false;
 
   function el(tag, cls, text) {
     const n = document.createElement(tag);
@@ -353,7 +356,7 @@
 
   function loadState() {
     try {
-      chrome.storage.local.get([CFG_KEY, HIST_KEY, STYLES_KEY, POS_KEY, CTX_KEY, DL_KEY], (res) => {
+      chrome.storage.local.get([CFG_KEY, HIST_KEY, STYLES_KEY, POS_KEY, CTX_KEY, DL_KEY, TR_KEY], (res) => {
         const err = chrome.runtime && chrome.runtime.lastError;
         if (err) { storageOk = false; storageText = '读取失败：' + err.message; return; }
         storageOk = true;
@@ -368,6 +371,7 @@
         }
         if (d[CTX_KEY] && typeof d[CTX_KEY] === 'object') manualCtx = d[CTX_KEY];
         if (typeof d[DL_KEY] === 'boolean') dlEnabled = d[DL_KEY];
+        if (d[TR_KEY] && typeof d[TR_KEY] === 'object') trCfg = d[TR_KEY];
         syncFab();
       });
       chrome.storage.onChanged.addListener((ch, area) => {
@@ -385,6 +389,10 @@
         if (ch[DL_KEY]) {
           dlEnabled = !!ch[DL_KEY].newValue;
           scheduleTweetScan();
+        }
+        if (ch[TR_KEY]) {
+          trCfg = ch[TR_KEY].newValue || null;
+          if (typeof decorateComposers === 'function') decorateComposers();
         }
       });
     } catch (e) { storageOk = false; storageText = '不支持：' + e.message; }
@@ -968,6 +976,7 @@
     const r1 = el('div', 'xam-m-row');
     r1.appendChild(mkBtn('🎨 风格与字数', 'xam-m-ghost', showStyleSettings));
     r1.appendChild(mkBtn('🎯 悬浮球', 'xam-m-ghost', showFabSettings));
+    r1.appendChild(mkBtn('🌐 翻译', 'xam-m-ghost', showTrSettings));
     p.appendChild(r1);
     const r2 = el('div', 'xam-m-row');
     r2.appendChild(mkBtn('📤 导出配置', 'xam-m-ghost', showExport));
@@ -992,6 +1001,45 @@
     r4.appendChild(mkBtn('返回', 'xam-m-ghost', showMainPanel));
     p.appendChild(r4);
     p.appendChild(el('div', 'xam-m-note', '所有数据只存在这台设备的浏览器里。导出的配置文本默认不含 Key，可安全地在设备间传递；需要连 Key 一起迁移时再勾选「包含 Key」。'));
+  }
+
+  /* v1.2.0：翻译设置。真源是 translate.js（TR_KEY），这里改完写 storage，
+   * translate.js 的 onChanged 会立刻应用；本页展示值优先读它的实时设置。 */
+  function showTrSettings() {
+    const p = openPanel('🌐 翻译设置');
+    p.appendChild(el('div', 'xam-m-sub', '推文 / bio「译」按钮 + 输入框「中译英」，三处共用同一套引擎'));
+    const TR = window.XAM_M_TR;
+    const st = (TR && typeof TR.trSettings === 'function' && TR.trSettings()) || trCfg ||
+      { trEnabled: true, trEngine: 'auto', trTarget: 'zh-Hans', trReplyBtn: true };
+    const save = (patch) => {
+      trCfg = Object.assign({}, st, patch);
+      put(TR_KEY, trCfg);
+      setTimeout(showTrSettings, 60);   // 回读重绘，按钮文案跟最新值
+    };
+    const r1 = el('div', 'xam-m-row');
+    r1.appendChild(mkBtn('🌐 推文/bio「译」：' + (st.trEnabled ? '开' : '关'), 'xam-m-ghost', () => save({ trEnabled: !st.trEnabled })));
+    r1.appendChild(mkBtn('⇄ 输入框「中译英」：' + (st.trReplyBtn ? '开' : '关'), 'xam-m-ghost', () => save({ trReplyBtn: !st.trReplyBtn })));
+    p.appendChild(r1);
+    const engineName = { auto: '双通道（本地优先→AI）·推荐', builtin: '仅 Chrome 本地', ai: '仅 AI（耗 token）' };
+    const engineOrder = ['auto', 'builtin', 'ai'];
+    const r2 = el('div', 'xam-m-row');
+    r2.appendChild(mkBtn('引擎：' + (engineName[st.trEngine] || engineName.auto), 'xam-m-ghost', () => {
+      save({ trEngine: engineOrder[(engineOrder.indexOf(st.trEngine) + 1) % engineOrder.length] });
+    }));
+    p.appendChild(r2);
+    const langOrder = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko'];
+    const r3 = el('div', 'xam-m-row');
+    r3.appendChild(mkBtn('译文目标语言：' + (TR_LANG_NAME[st.trTarget] || TR_LANG_NAME['zh-Hans']), 'xam-m-ghost', () => {
+      save({ trTarget: langOrder[(langOrder.indexOf(st.trTarget) + 1) % langOrder.length] });
+    }));
+    p.appendChild(r3);
+    p.appendChild(el('div', 'xam-m-note',
+      '「中译英」在回复框和发帖框都显示：点一下把框里的中文整段换成英文再发布，原文会先复制到剪贴板。' +
+      '多数安卓浏览器没有 Chrome 内置翻译，「双通道」探测不到会立刻改用上面的 AI；两者都不可用会明确提示。' +
+      '目标语言只影响推文 / bio 的「译」按钮；「中译英」固定译成英文。'));
+    const r4 = el('div', 'xam-m-row');
+    r4.appendChild(mkBtn('返回', 'xam-m-ghost', showTools));
+    p.appendChild(r4);
   }
 
   function showStyleSettings() {
@@ -1584,7 +1632,116 @@
         const arts = document.querySelectorAll('article[data-testid="tweet"], article[role="article"]');
         for (let i = 0; i < arts.length; i++) dlDecorate(arts[i]);
       } catch (e) { /* ignore */ }
+      try { decorateComposers(); } catch (e) { /* ignore */ }
     }, 350);
+  }
+
+  /* ============ 输入框「中译英」（v1.2.0，与桌面版 v1.9.59~.61 一致） ============
+   * 回复框 / 发帖框的工具栏里、「发送」按钮左侧挂一枚实心胶囊「中译英」，
+   * 点一下把框里的中文整段译成英文并原地替换（用户同时运营中文/英文两个账号）。
+   * 引擎复用 translate.js 的 window.XAM_M_TR.translateText（双通道），不另建一套；
+   * 写回复用 doInsert 的「清空 → 单通道 paste」，清空失败绝不叠加旧内容；
+   * 替换前原文先复制到剪贴板，想反悔粘回来即可。
+   */
+  const TR_LANG_NAME = { 'zh-Hans': '简体中文', 'zh-Hant': '繁體中文', en: 'English', ja: '日本語', ko: '한국어' };
+  const A2E_BTN_CSS = 'display:inline-flex;align-items:center;justify-content:center;' +
+    'margin-left:8px;padding:0 14px;height:32px;border-radius:9999px;border:0;' +
+    'font-size:13px;font-weight:700;letter-spacing:.2px;cursor:pointer;line-height:1;' +
+    'user-select:none;flex:0 0 auto;font-family:inherit;' +
+    'transition:background .15s ease,opacity .15s ease;';
+
+  function a2eBtnColors() {
+    let dark = false;
+    try { dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches); } catch (e) {}
+    return dark
+      ? 'background:rgba(255,255,255,.14)!important;color:#e7e9ea!important;'
+      : 'background:#eff3f4!important;color:#0f1419!important;';
+  }
+
+  function a2ePaint(btn, busy) {
+    if (!btn) return;
+    btn.disabled = !!busy;
+    btn.style.opacity = busy ? '0.6' : '1';
+    btn.textContent = busy ? '译中…' : '中译英';
+  }
+
+  // 开关真源在 translate.js（它负责把设置应用到自身），这里只读
+  function trReplyWanted() {
+    const TR = window.XAM_M_TR;
+    const st = TR && typeof TR.trSettings === 'function' ? TR.trSettings() : null;
+    const cfg = st || trCfg || {};
+    return cfg.trReplyBtn !== false;
+  }
+
+  function decorateA2eBar(bar) {
+    const has = bar.querySelector('.xam-m-a2e-btn');
+    if (!trReplyWanted()) { if (has) has.remove(); return; }
+    if (has) return;
+    const send = bar.querySelector('[data-testid="tweetButton"], [data-testid="tweetButtonInline"]');
+    if (!send) return;   // 发送按钮没渲染好，等下次扫描再挂
+    const btn = el('button', 'xam-m-a2e-btn', '中译英');
+    btn.type = 'button';
+    btn.setAttribute('style', A2E_BTN_CSS + a2eBtnColors());
+    btn.title = '把输入框里的中文一键译成英文（原文会复制到剪贴板）';
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      a2eRun(bar, btn);
+    });
+    const h = Math.round(send.getBoundingClientRect().height) || 36;
+    btn.style.height = h + 'px';
+    bar.insertBefore(btn, send);
+  }
+
+  function decorateComposers() {
+    let bars;
+    try { bars = document.querySelectorAll('div[data-testid="toolBar"]'); } catch (e) { return; }
+    for (let i = 0; i < bars.length; i++) {
+      try { decorateA2eBar(bars[i]); } catch (e) { /* ignore */ }
+    }
+  }
+
+  async function a2eRun(bar, btn) {
+    if (a2eRunning) return;
+    const api = window.XAM_M_TR && window.XAM_M_TR.translateText;
+    if (typeof api !== 'function') { toast('翻译模块未就绪（translate.js 未加载），刷新页面后再试'); return; }
+    let ed = findEditor();
+    if (!ed) { if (activateComposer()) ed = findEditor(); }
+    if (!ed) { toast('找不到输入框：先点一下输入框让光标出现再试'); return; }
+    const src = norm(editorText(ed));
+    if (!src) { toast('输入框还是空的，先写点中文'); return; }
+    if (!/[\u3400-\u9fff]/.test(src)) { toast('内容里没有中文，无需中译英'); return; }
+    a2eRunning = true;
+    a2ePaint(btn, true);
+    try {
+      const r = await api(src, 'en');
+      const out = String((r && r.text) || '').trim();
+      if (!out) throw new Error('译文为空');
+      // 翻译要 1~3 秒，用户可能继续写：内容变了就不覆盖，只把译文交到剪贴板
+      const ed2 = findEditor();
+      const nowSrc = norm(editorText(ed2 || ed));
+      if (nowSrc && nowSrc !== src) {
+        copyText(out, true);
+        toast('输入框内容在翻译期间有改动，未自动替换；英文译文已复制到剪贴板');
+        return;
+      }
+      try { navigator.clipboard.writeText(src); } catch (e) {}
+      const live = document.contains(ed) ? ed : findEditor();
+      if (!live) { copyText(out, true); toast('输入框已关闭，英文译文已复制到剪贴板'); return; }
+      doInsert(live, out, (ok, why) => {
+        if (ok) {
+          toast('已替换为英文（' + ((r && r.by) || '翻译') + '）· 原文已复制到剪贴板');
+        } else {
+          copyText(out, true);
+          toast('自动替换未完成：' + (why || '浏览器未接受') + '。英文译文已复制，长按输入框粘贴');
+        }
+      });
+    } catch (e) {
+      toast('中译英失败：' + ((e && e.message) || e));
+    } finally {
+      a2eRunning = false;
+      a2ePaint(btn, false);
+    }
   }
 
   let booted = false;

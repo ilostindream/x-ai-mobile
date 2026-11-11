@@ -14,6 +14,8 @@ const background = read('src/background.js');
 const content = read('src/content.js');
 const inject = read('src/inject.js');
 const styles = read('src/styles.css');
+const translateJs = read('src/translate.js');
+const translateCss = read('src/translate.css');
 
 let pass = 0, fail = 0;
 const queue = [];
@@ -81,12 +83,13 @@ t('manifest 是 root 级 MV3，可直接被移动浏览器导入', () => {
   assert.deepStrictEqual(manifest.permissions, ['storage', 'webRequest']);
 });
 
-t('v1.0.1 单条 ISOLATED content_script：不再声明 world:MAIN', () => {
+t('v1.2.0 单条 ISOLATED content_script：translate.js 先于 content.js 注入', () => {
   const cs = manifest.content_scripts;
   assert.strictEqual(cs.length, 1, '手机浏览器对 world:MAIN 支持不稳定，必须单条');
   assert.ok(!('world' in cs[0]), '不得再出现 world 字段');
-  assert.deepStrictEqual(cs[0].js, ['src/content.js']);
-  assert.deepStrictEqual(cs[0].css, ['src/styles.css']);
+  // v1.2.0：translate.js 排在最前，保证 content.js 执行时 window.XAM_M_TR 已就绪
+  assert.deepStrictEqual(cs[0].js, ['src/translate.js', 'src/content.js']);
+  assert.deepStrictEqual(cs[0].css, ['src/styles.css', 'src/translate.css']);
   assert.strictEqual(cs[0].run_at, 'document_idle');
   ['https://x.com/*', 'https://*.x.com/*', 'https://twitter.com/*', 'https://*.twitter.com/*']
     .forEach((p) => assert.ok(cs[0].matches.indexOf(p) >= 0, '缺匹配：' + p));
@@ -221,8 +224,13 @@ t('MAIN world 桥与 ISOLATED 使用同一组消息标识', () => {
   assert.ok(inject.indexOf('__lexicalEditor') >= 0, '清空必须走编辑器框架自身 API');
 });
 
-t('悬浮球常驻可见、避开软键盘、不依赖桌面工具栏 DOM', () => {
-  assert.ok(!content.includes('data-testid="toolBar"'), '不应绑定桌面工具栏锚点');
+t('悬浮球常驻可见、避开软键盘、定位不依赖桌面工具栏 DOM', () => {
+  // v1.2.0 起 content.js 会在 composer 工具栏挂「中译英」按钮（显式新行为，见下方独立断言），
+  // 这里只约束悬浮球自身定位：updateFabPos 附近不得引用 toolBar
+  const fabPos = content.indexOf('function updateFabPos');
+  assert.ok(fabPos >= 0, '缺悬浮球定位函数');
+  const fabSeg = content.slice(fabPos, fabPos + 900);
+  assert.ok(fabSeg.indexOf('toolBar') < 0, '悬浮球定位不得依赖桌面工具栏 DOM');
   assert.ok(content.indexOf('isContentEditable') >= 0, '编辑器判定只认 isContentEditable');
   assert.ok(content.indexOf("classList.toggle('xam-m-show'") < 0, '不得再用 display:none 靠检测才显示');
   assert.ok(content.indexOf('bootBridge') >= 0 && content.indexOf('chrome.runtime.getURL') >= 0, 'MAIN 桥改为动态注入');
@@ -445,7 +453,7 @@ t('配置导出默认不含 Key，导入严格校验且错误信息不泄露凭�
 t('Edge 上架材料齐备：文案、逐权限说明、隐私政策、远程代码声明', () => {
   assert.ok(store, '缺 STORE.md');
   ['商店文案', '权限逐条说明', '隐私政策正文', '远程代码声明', '提交步骤', '常见拒审点',
-    'optional_host_permissions', 'web_accessible_resources', 'Edge Add-ons', 'x-ai-mobile-v1.1.3.zip']
+    'optional_host_permissions', 'web_accessible_resources', 'Edge Add-ons', 'x-ai-mobile-v1.2.0.zip']
     .forEach((k) => assert.ok(store.indexOf(k) >= 0, 'STORE.md 缺：' + k));
   assert.ok(store.indexOf('不收集、不上传、不共享') >= 0, '缺隐私政策正文');
 });
@@ -453,7 +461,7 @@ t('Edge 上架材料齐备：文案、逐权限说明、隐私政策、远程代
 t('已验证的注入与填入链路未被改动', () => {
   assert.strictEqual(manifest.content_scripts.length, 1);
   assert.ok(!('world' in manifest.content_scripts[0]));
-  assert.deepStrictEqual(manifest.content_scripts[0].js, ['src/content.js']);
+  assert.deepStrictEqual(manifest.content_scripts[0].js, ['src/translate.js', 'src/content.js']);
   assert.strictEqual(manifest.content_scripts[0].run_at, 'document_idle');
   assert.ok(content.indexOf('function pasteStrategy') < content.indexOf('function insertTextStrategy'));
   assert.ok(content.indexOf("'[contenteditable]'") >= 0);
@@ -529,4 +537,47 @@ t('storage 写入检查 lastError，自检候选 DOM 排除扩展自己的输入
 t('无 Key 时仍能从主面板进入工具页导入配置（新手机场景）', () => {
   assert.ok(content.indexOf('🧰 工具（导入配置）') >= 0);
   assert.ok(content.indexOf('还没填 API Key / 代理令牌') >= 0);
+});
+
+/* ============ v1.2.0 翻译功能（与桌面版 v1.9.56~.61 同源同口径） ============ */
+
+t('v1.2.0 translate.js：双通道引擎 + 自扫描 + 对外导出 XAM_M_TR', () => {
+  // 引擎：Chrome 本地 Translator 优先（availability 五态），回退 AI（后台 xam_m_ai）
+  assert.ok(translateJs.indexOf('availability()') >= 0, '缺本地翻译可用性探测');
+  assert.ok(translateJs.indexOf("XAM_M_TR.translateText = translateText") >= 0, '缺对外引擎导出');
+  assert.ok(translateJs.indexOf("XAM_M_TR.trSettings") >= 0, '缺设置只读导出');
+  assert.ok(translateJs.indexOf("window.XAM_M_TR = window.XAM_M_TR || {}") >= 0, '必须逐属性挂载，不得整体覆盖 window');
+  // 自扫描：MutationObserver + 轮询兜底，trEnabled 关闭时不出手
+  assert.ok(translateJs.indexOf('new MutationObserver') >= 0 && translateJs.indexOf('setInterval') >= 0, '缺自扫描调度');
+  assert.ok(translateJs.indexOf('trEnabled === false') >= 0, '关闭开关时必须停止扫描');
+  // 推文 + bio 两处挂载，缓存 LRU
+  assert.ok(translateJs.indexOf('ensureWrap') >= 0 && translateJs.indexOf('ensureBioWrap') >= 0);
+  assert.ok(translateJs.indexOf("TR_KEY = 'xam_mobile_ai_tr_v1'") >= 0, '设置 storage key 与 content.js 必须一致');
+  assert.ok(translateJs.indexOf('bio:') >= 0, 'bio 缓存 key 缺前缀');
+  // AI 回退走后台消息（手机上 Chrome Translator API 不可用时唯一的通道）
+  assert.ok(translateJs.indexOf('xam_m_ai') >= 0, '缺 AI 回退消息通道');
+});
+
+t('v1.2.0 输入框「中译英」：挂在发送按钮左侧，写回复用 doInsert 单通道', () => {
+  assert.ok(content.indexOf('function decorateA2eBar') >= 0, '缺工具栏挂载函数');
+  assert.ok(content.indexOf('div[data-testid="toolBar"]') >= 0, '缺 composer 工具栏选择器');
+  assert.ok(content.indexOf('tweetButton') >= 0, '必须以发送按钮为锚点插入');
+  assert.ok(content.indexOf('function a2eRun') >= 0, '缺执行函数');
+  // 中文早退 + 原文剪贴板兜底 + 编辑中不覆盖
+  assert.ok(content.indexOf('[\\u3400-\\u9fff]') >= 0, '缺「无中文不发请求」判定');
+  assert.ok(content.indexOf('navigator.clipboard.writeText(src)') >= 0, '替换前必须把原文写入剪贴板');
+  assert.ok(content.indexOf('未自动替换') >= 0 && content.indexOf('复制到剪贴板') >= 0, '缺内容变动让路逻辑');
+  assert.ok(content.indexOf('doInsert(live, out') >= 0, '写回必须复用 doInsert 单通道');
+  // 开关真源在 translate.js，content.js 只读
+  assert.ok(content.indexOf('trReplyWanted') >= 0 && content.indexOf('trSettings()') >= 0);
+  // busy 态防重入
+  assert.ok(content.indexOf('a2eRunning') >= 0, '缺防重入锁');
+});
+
+t('v1.2.0 翻译设置面板：工具页入口 + 开关写回同一 storage key', () => {
+  assert.ok(content.indexOf('🌐 推文/bio「译」') >= 0, '工具页缺翻译开关入口');
+  assert.ok(content.indexOf('中译英') >= 0 && content.indexOf('trReplyBtn') >= 0, '缺「中译英」开关');
+  assert.ok(content.indexOf("'xam_mobile_ai_tr_v1'") >= 0, 'content.js 必须引用同一个 TR_KEY');
+  assert.ok(translateCss.indexOf('.xam-tr-wrap') >= 0, 'translate.css 缺双语块样式');
+  assert.ok(manifest.content_scripts[0].css.indexOf('src/translate.css') >= 0, 'manifest 未引入 translate.css');
 });

@@ -1,0 +1,69 @@
+/* X助手 · 手机 AI 评论 —— 推文内联翻译样式（v1.2.0，与桌面版一致，字号按手机微调）
+ * 用半透明蓝底 + color: inherit，浅色 / 深色主题下都可读，不依赖 X 的 CSS 变量名。
+ */
+.xam-tr-wrap { margin: 2px 0 6px; }
+
+.xam-tr-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 2px 0 0;
+  padding: 3px 10px;
+  border: 1px solid rgba(113, 118, 123, .35);
+  border-radius: 9999px;
+  background: transparent;
+  color: rgb(113, 118, 123);
+  font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .15s, border-color .15s, background .15s;
+}
+.xam-tr-btn:active {
+  color: rgb(29, 155, 240);
+  border-color: rgba(29, 155, 240, .45);
+  background: rgba(29, 155, 240, .08);
+}
+.xam-tr-btn:disabled { opacity: .6; cursor: default; }
+
+.xam-tr-body {
+  margin-top: 6px;
+  padding: 9px 12px;
+  border-left: 3px solid rgba(29, 155, 240, .6);
+  border-radius: 8px;
+  background: rgba(29, 155, 240, .07);
+  color: inherit;
+  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.xam-tr-text { color: inherit; }
+
+.xam-tr-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: rgb(113, 118, 123);
+}
+.xam-tr-by { margin-right: auto; }
+
+.xam-tr-op {
+  border: none;
+  background: none;
+  padding: 4px 0;          /* 触控热区加高 */
+  color: rgb(29, 155, 240);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.xam-tr-note {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: rgb(244, 33, 46);
+}

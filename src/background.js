@@ -30,18 +30,21 @@ function isRetryableStatus(s) {
 function isDeepSeek(base) {
   return /deepseek\.com/i.test(normBase(base));
 }
-function buildBody(model, system, user, isDS) {
+function buildBody(model, system, user, isDS, maxTokens, temperature) {
   const b = {
     model: model || DEFAULT_MODEL,
     messages: [
       { role: 'system', content: system || '' },
       { role: 'user', content: user || '' }
     ],
-    max_tokens: 400
+    // v1.2.0：翻译走小预算（按原文长度估算），评论仍默认 400；
+    // 固定大预算会让部分服务商延长生成、甚至触发思考。
+    max_tokens: Number(maxTokens) || 400
   };
   // DeepSeek-V4 默认开启思考，会吃光短回复的 token 预算，显式关闭
   if (isDS) b.thinking = { type: 'disabled' };
-  b.temperature = 0.9;
+  // 评论要口语化（0.9）；翻译要忠实原文，调用方传低温
+  b.temperature = typeof temperature === 'number' ? temperature : 0.9;
   return b;
 }
 function withStyleNotes(system, notes, useStyle) {
@@ -118,7 +121,7 @@ async function callLLM(p) {
   const system = withStyleNotes(p.system, cfg.notes, p.useStyle !== false);
   // 走自建代理时 base 不再是 deepseek.com，靠模型名补上「关闭思考」，
   // 否则 V4 默认思考会吃光短回复的 token 预算。
-  const body = buildBody(cfg.model, system, p.user, isDeepSeek(base) || !!p.disableThinking);
+  const body = buildBody(cfg.model, system, p.user, isDeepSeek(base) || !!p.disableThinking, p.maxTokens, p.temperature);
   let last = null;
   let retried = 0;
   for (let i = 0; i <= RETRY_MAX; i++) {
@@ -163,7 +166,7 @@ async function testConnection(baseIn, key) {
 }
 
 function extensionVersion() {
-  try { return chrome.runtime.getManifest().version; } catch (e) { return '1.1.3'; }
+  try { return chrome.runtime.getManifest().version; } catch (e) { return '1.2.0'; }
 }
 
 /* ---------- 被动抓包：观察 X 已发出的 video.twimg.com 请求，供内容脚本取真实视频地址 ----------
