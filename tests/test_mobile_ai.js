@@ -453,7 +453,7 @@ t('配置导出默认不含 Key，导入严格校验且错误信息不泄露凭�
 t('Edge 上架材料齐备：文案、逐权限说明、隐私政策、远程代码声明', () => {
   assert.ok(store, '缺 STORE.md');
   ['商店文案', '权限逐条说明', '隐私政策正文', '远程代码声明', '提交步骤', '常见拒审点',
-    'optional_host_permissions', 'web_accessible_resources', 'Edge Add-ons', 'x-ai-mobile-v1.2.0.zip']
+    'optional_host_permissions', 'web_accessible_resources', 'Edge Add-ons', 'x-ai-mobile-v1.2.1.zip']
     .forEach((k) => assert.ok(store.indexOf(k) >= 0, 'STORE.md 缺：' + k));
   assert.ok(store.indexOf('不收集、不上传、不共享') >= 0, '缺隐私政策正文');
 });
@@ -580,4 +580,34 @@ t('v1.2.0 翻译设置面板：工具页入口 + 开关写回同一 storage key'
   assert.ok(content.indexOf("'xam_mobile_ai_tr_v1'") >= 0, 'content.js 必须引用同一个 TR_KEY');
   assert.ok(translateCss.indexOf('.xam-tr-wrap') >= 0, 'translate.css 缺双语块样式');
   assert.ok(manifest.content_scripts[0].css.indexOf('src/translate.css') >= 0, 'manifest 未引入 translate.css');
+});
+
+/* ============ v1.2.1 译文缓存原文一致性校验（与桌面版 v1.9.63 同源） ============ */
+
+t('v1.2.1 版本与商店材料：manifest / 内容脚本 VERSION / 后台兜底 / 包名', () => {
+  assert.strictEqual(manifest.version, '1.2.1');
+  assert.ok(content.indexOf("const VERSION = '1.2.1'") >= 0, 'content.js VERSION 未同步');
+  assert.ok(background.indexOf("return '1.2.1'") >= 0, 'background 兜底版本未同步');
+  assert.ok(store.indexOf('x-ai-mobile-v1.2.1.zip') >= 0, 'STORE 包名未同步');
+  assert.ok(store.indexOf('译文缓存原文校验（v1.2.1）') >= 0, 'STORE 缺修复说明');
+});
+
+t('v1.2.1 缓存命中校验原文：四个函数 + 三处命中 + 扫描零 reflow', () => {
+  ['function normSrc(', 'function cacheInvalidate(', 'function cacheHit(', 'function reconcileWrap(']
+    .forEach((sig) => assert.ok(translateJs.indexOf(sig) >= 0, '缺 ' + sig));
+  assert.strictEqual((translateJs.match(/const cached = cacheHit\(/g) || []).length, 3,
+    'doTranslate / ensureWrap / ensureBioWrap 三处都要校验');
+  assert.ok(translateJs.indexOf('const cached = memCache.get(') < 0, '仍有不校验原文的裸命中');
+  assert.ok(translateJs.indexOf('const cheapText = textEl.textContent') >= 0, '缺推文廉价原文');
+  assert.ok(translateJs.indexOf('const cheapText = el.textContent') >= 0, '缺 bio 廉价原文');
+  assert.ok(translateJs.indexOf('cacheHit(key, text, true)') >= 0, '点击必须用精确原文校验');
+  assert.ok(translateJs.indexOf("cacheInvalidate(id + '|' + target)") >= 0, '重译必须删缓存并写盘');
+  assert.ok(translateJs.indexOf('cacheDirty = true;') >= 0, '失效必须触发写盘');
+});
+
+t('v1.2.1 已挂译文块自愈：bio 改内容自动收起，缓存结构不变', () => {
+  assert.strictEqual((translateJs.match(/reconcileWrap\(existing, cheapText\)/g) || []).length, 2);
+  assert.ok(translateJs.indexOf('src: text.slice(0, 400)') >= 0, '缓存记录仍要存原文');
+  assert.ok(translateJs.indexOf('window.XAM_M_TR = window.XAM_M_TR || {}') >= 0, '逐属性挂载不能破');
+  assert.strictEqual(manifest.content_scripts.length, 1, '仍须单条 ISOLATED');
 });

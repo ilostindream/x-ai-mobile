@@ -98,6 +98,48 @@
     flushTimer = setTimeout(flushCache, 1200);
   }
 
+  /* ---------- 缓存有效性：原文变了就作废（v1.2.1） ----------
+   * 缓存 key 只含「推文ID / bio:handle + 目标语言」，bio 改内容、推文被编辑后 key 不变：
+   * 旧译文会被扫描自动回显、点「译」也只回显，且缓存已写盘 → 强制刷新无效。
+   * rec.src 本来就存了原文（截断 400 字），命中时比对一次即可，不必改缓存结构。
+   * 规范化：去 NBSP 与全部空白，抹平 innerText / textContent 的换行差异。
+   * 边界：只比对前 400 字，超长推文第 400 字之后的编辑检测不到（bio 上限 160 字，不受影响）。
+   */
+  function normSrc(t) {
+    return String(t == null ? '' : t).slice(0, 400)
+      .replace(/\u00a0/g, ' ').replace(/\s+/g, '');
+  }
+
+  function cacheInvalidate(key) {
+    if (!memCache.delete(key)) return;
+    cacheDirty = true;                 // 覆盖写盘，避免刷新后旧译文从盘里复活
+    clearTimeout(flushTimer);
+    flushTimer = setTimeout(flushCache, 1200);
+  }
+
+  // strict=true（点击）：用精确 innerText 比对，失效即删缓存并重译
+  // strict=false（扫描）：用廉价 textContent 比对，失效只「不回显」，不删缓存
+  //   —— 两种文本取法可能有细微差异，误删会让有效缓存白重翻一次；点击时会再精确判一次
+  function cacheHit(key, text, strict) {
+    const rec = memCache.get(key);
+    if (!rec || !rec.dst) return null;
+    if (typeof rec.src === 'string' && normSrc(rec.src) !== normSrc(text)) {
+      if (strict) cacheInvalidate(key);
+      return null;
+    }
+    return rec;
+  }
+
+  // 已挂载的译文块：同一 id 下原文被改动（bio 编辑 / 推文编辑）就收起旧译文
+  function reconcileWrap(wrap, cheapText) {
+    const key = wrap.getAttribute('data-tr-id') + '|' + ((s && s.trTarget) || 'zh-Hans');
+    const rec = memCache.get(key);
+    const body = wrap.querySelector('.xam-tr-body');
+    if (!rec || typeof rec.src !== 'string' || !body || body.style.display === 'none') return;
+    if (normSrc(rec.src) === normSrc(cheapText)) return;
+    hideBody(wrap);
+  }
+
   /* ---------- DOM 读取 ---------- */
 
   function tweetIdOf(art) {
@@ -379,11 +421,16 @@
       showNote(wrap, isBio ? '没取到 bio 内容' : '没取到正文，可能这条推文只有图片/视频', 2500);
       return;
     }
-    if (looksTarget(text, target)) { showNote(wrap, '原文看起来已是' + (LANG_NAME[target] || '目标语言') + '，无需翻译', 2500); return; }
-
     const key = id + '|' + target;
-    const cached = memCache.get(key);
-    if (cached && cached.dst) { renderWrap(wrap, cached); return; }
+    if (looksTarget(text, target)) {
+      cacheInvalidate(key);          // 原文已是目标语言：旧译文彻底作废，别在盘里留着
+      showNote(wrap, '原文看起来已是' + (LANG_NAME[target] || '目标语言') + '，无需翻译', 2500);
+      return;
+    }
+
+    // 命中前先校验原文：bio 改过 / 推文编辑过 → 旧译文作废，重新翻译并覆盖缓存
+    const cached = cacheHit(key, text, true);
+    if (cached) { renderWrap(wrap, cached); return; }
 
     const btn = wrap.querySelector('.xam-tr-btn');
     setBtnBusy(btn, true);
@@ -419,7 +466,7 @@
         ev.preventDefault(); ev.stopPropagation();
         const id = wrap.getAttribute('data-tr-id');
         const target = (s && s.trTarget) || 'zh-Hans';
-        memCache.delete(id + '|' + target);
+        cacheInvalidate(id + '|' + target);   // 删除并写盘，避免刷新后旧译文复活
         hideBody(wrap);
         doTranslate(wrap);
       } else if (t.classList.contains('xam-tr-hide')) {
@@ -435,18 +482,23 @@
     const textEl = tweetTextEl(art);
     if (!textEl) return;
     if (!hasText(art)) return;
+    const cheapText = textEl.textContent || '';
     const existing = art.querySelector('.xam-tr-wrap');
     if (existing) {
-      if (existing.getAttribute('data-tr-id') === id) return;
+      if (existing.getAttribute('data-tr-id') === id) {
+        reconcileWrap(existing, cheapText); // 推文被编辑：收起旧译文
+        return;
+      }
       existing.remove();
     }
     const wrap = buildWrap(id);
     wrap.__xamGetText = () => textOf(textEl);
     bindBodyOps(wrap);
     try { textEl.insertAdjacentElement('afterend', wrap); } catch (e) { return; }
+    // 命中缓存且原文未变才直接显示译文
     const target = (s && s.trTarget) || 'zh-Hans';
-    const cached = memCache.get(id + '|' + target);
-    if (cached && cached.dst) renderWrap(wrap, cached);
+    const cached = cacheHit(id + '|' + target, cheapText, false);
+    if (cached) renderWrap(wrap, cached);
   }
 
   /* ---------- profile 页 bio 翻译 ---------- */
@@ -467,11 +519,15 @@
     }
     const handle = bioHandle();
     if (!handle) return;
-    if (!(el.textContent || '').trim()) return;
+    const cheapText = el.textContent || '';
+    if (!cheapText.trim()) return;
     const id = 'bio:' + handle;
     const existing = el.nextElementSibling;
     if (existing && existing.classList && existing.classList.contains('xam-tr-wrap')) {
-      if (existing.getAttribute('data-tr-id') === id) return;
+      if (existing.getAttribute('data-tr-id') === id) {
+        reconcileWrap(existing, cheapText); // v1.2.1：bio 改内容 → 收起旧译文
+        return;
+      }
       existing.remove();
     }
     const wrap = buildWrap(id);
@@ -480,8 +536,8 @@
     bindBodyOps(wrap);
     try { el.insertAdjacentElement('afterend', wrap); } catch (e) { return; }
     const target = (s && s.trTarget) || 'zh-Hans';
-    const cached = memCache.get(id + '|' + target);
-    if (cached && cached.dst) renderWrap(wrap, cached);
+    const cached = cacheHit(id + '|' + target, cheapText, false);
+    if (cached) renderWrap(wrap, cached);
   }
 
   /* ---------- 扫描循环（滚动让路） ---------- */
