@@ -15,7 +15,7 @@
   const CTX_KEY = 'xam_mobile_ai_ctx_v1';
   const DL_KEY = 'xam_mobile_ai_dl_v1';
   const TR_KEY = 'xam_mobile_ai_tr_v1';   // v1.2.0：翻译设置（与 translate.js 共享同一个 key）
-  const VERSION = '1.2.1';
+  const VERSION = '1.2.2';
   const BRIDGE_FILE = 'src/inject.js';
   const PROXY_FILE = 'proxy/worker.js';
   const DEFAULT_BASE = 'https://api.deepseek.com';

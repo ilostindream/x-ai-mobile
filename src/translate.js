@@ -332,6 +332,18 @@
     }
   }
 
+  /* ---------- 错误文案 ---------- */
+
+  // 扩展在页面开着时被重载/更新后，旧页面 content script 里的 chrome.* 调用
+  // 一律抛 "Extension context invalidated"。刷新页面才能恢复，提示要讲清楚。
+  function friendlyErr(e) {
+    const msg = String((e && e.message) || e || '');
+    if (/Extension context invalidated|Extension context/i.test(msg)) {
+      return new Error('扩展刚重载或更新过，本页已失效 —— 请刷新页面（F5）后重试');
+    }
+    return e;
+  }
+
   /* ---------- 译文块渲染 ---------- */
 
   function setBtnBusy(btn, busy) {
@@ -444,7 +456,8 @@
       cachePut(key, rec);
       renderWrap(wrap, rec);
     } catch (e) {
-      showNote(wrap, '翻译失败：' + ((e && e.message) || e), 6000);
+      const fe = friendlyErr(e);
+      showNote(wrap, '翻译失败：' + ((fe && fe.message) || fe), 6000);
     } finally {
       const b = wrap.querySelector('.xam-tr-btn');
       if (b && b.style.display !== 'none') setBtnBusy(b, false);
@@ -574,7 +587,8 @@
   function translateText(text, target) {
     const t = String(text == null ? '' : text).trim();
     if (!t) return Promise.reject(new Error('内容为空'));
-    return runEngine(t, target || 'en', null);
+    // 中译英按钮等外部调用方只认这里的抛错：失效上下文在这里就换成中文指引
+    return runEngine(t, target || 'en', null).catch((e) => { throw friendlyErr(e); });
   }
 
   // 逐属性挂载，不整体覆盖 window：content.js 或后续模块可能持有别的全局引用
